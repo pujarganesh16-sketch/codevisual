@@ -74,3 +74,31 @@ test("05 - stops a running Python program", async () => {
 
   assert.equal(manager.status(started.sessionId).finished, true);
 });
+test("06 - executes a Python program containing more than 5000 lines", async () => {
+  const lines = [];
+
+  for (let index = 0; index < 6000; index += 1) {
+    lines.push(`value_${index} = ${index}`);
+  }
+
+  lines.push("print('LARGE_PROGRAM_OK', value_5999)");
+
+  const started = await manager.run(lines.join("\n"), {
+    timeoutMs: 30000
+  });
+
+  const result = await manager.wait(started.sessionId);
+  const session = manager.get(started.sessionId);
+
+  assert.equal(result.exitCode, 0);
+  assert.match(session.stdout, /LARGE_PROGRAM_OK 5999/);
+});
+
+test("07 - reports engine capacity metrics", () => {
+  const metrics = manager.metrics();
+
+  assert.equal(typeof metrics.activeSessions, "number");
+  assert.equal(typeof metrics.pendingRuns, "number");
+  assert.equal(typeof metrics.retainedSessions, "number");
+  assert.ok(metrics.maxSessions >= 1);
+});

@@ -1,102 +1,136 @@
-﻿"use strict";
+"use strict";
 
+const { EventEmitter } = require("node:events");
 const { spawn, spawnSync } = require("node:child_process");
-const fs = require("node:fs");
-const path = require("node:path");
+const fs = require("node:fs/promises");
 const os = require("node:os");
+const path = require("node:path");
 const crypto = require("node:crypto");
-const EventEmitter = require("node:events");
 
 const DEFAULTS = Object.freeze({
   maxCodeBytes: 500 * 1024,
   maxOutputBytes: 1024 * 1024,
-  maxTraceSteps: 5000,
+  maxTraceEvents: 5000,
   timeoutMs: 30000,
-  maxTimeoutMs: 120000
+  maxTimeoutMs: 120000,
+  maxInputLength: 10000
 });
 
 function validateCode(code, limits = DEFAULTS) {
-  if (typeof code !== "string" || !code.trim()) {
-    throw new Error("Python source code is required.");
+  if (typeof code !== "string") {
+    throw new Error("Python source must be a string.");
   }
 
-  if (Buffer.byteLength(code, "utf8") > limits.maxCodeBytes) {
+  if (!code.trim()) {
+    throw new Error("Python source is required and cannot be empty.");
+  }
+
+  const size = Buffer.byteLength(code, "utf8");
+  const maximum = limits.maxCodeBytes || DEFAULTS.maxCodeBytes;
+
+  if (size > maximum) {
     throw new Error("Python source exceeds the configured size limit.");
   }
 
   return code;
 }
 
-function checkExecutable(command, args = ["--version"]) {
-  const result = spawnSync(command, args, {
-    encoding: "utf8",
-    timeout: 10000,
-    windowsHide: true,
-    stdio: ["ignore", "pipe", "pipe"]
-  });
+function normalizeTimeout(value) {
+  const parsed = Number(value);
 
-  if (result.error || result.status !== 0) return null;
-
-  return {
-    command,
-    args,
-    version: (result.stdout || result.stderr || "").trim()
-  };
-}
-
-function detectPython(options = {}) {
-  const env = options.env || process.env;
-  const platform = options.platform || process.platform;
-
-  if (env.PYTHON_EXECUTABLE) {
-    const configured = checkExecutable(env.PYTHON_EXECUTABLE);
-
-    if (configured) return configured;
-
-    throw new Error(
-      "PYTHON_EXECUTABLE is configured but cannot execute: " +
-      env.PYTHON_EXECUTABLE
-    );
+  if (!Number.isFinite(parsed)) {
+    return DEFAULTS.timeoutMs;
   }
 
-  const candidates = platform === "win32"
-    ? [
-        { command: "py", args: ["-3", "--version"] },
-        { command: "python", args: ["--version"] },
-        { command: "python3", args: ["--version"] }
-      ]
-    : [
-        { command: "python3", args: ["--version"] },
-        { command: "python", args: ["--version"] }
-      ];
+  return Math.max(
+    1000,
+    Math.min(Math.floor(parsed), DEFAULTS.maxTimeoutMs)
+  );
+}
+
+function detectPython() {
+  const candidates = [];
+
+  if (process.env.PYTHON_EXECUTABLE) {
+    candidates.push({
+      command: process.env.PYTHON_EXECUTABLE,
+      args: []
+    });
+  }
+
+  if (process.platform === "win32") {
+    candidates.push({
+      command: "py",
+      args: ["-3"]
+    });
+  }
+
+  candidates.push(
+    { command: "python3", args: [] },
+    { command: "python", args: [] }
+  );
 
   for (const candidate of candidates) {
-    const result = checkExecutable(candidate.command, candidate.args);
+    try {
+      const result = spawnSync(
+        candidate.command,
+        [
+          ...candidate.args,
+          "-c",
+          "import sys; print(sys.executable); print(sys.version.split()[0])"
+        ],
+        {
+          encoding: "utf8",
+          windowsHide: true,
+          timeout: 10000
+        }
+      );
 
-    if (result) {
+      if (result.status !== 0 || !result.stdout) continue;
+
+      const lines = result.stdout.trim().split(/\r?\n/);
+
+      if (!lines[0]) continue;
+
       return {
         command: candidate.command,
-        args: candidate.args.slice(0, -1),
-        version: result.version
+        args: candidate.args,
+        executable: lines[0],
+        version: lines[1] || "unknown"
       };
+    } catch {
+      // Try the next available interpreter.
     }
   }
 
   throw new Error(
-    "No working CPython interpreter was found. Install Python or configure PYTHON_EXECUTABLE."
+    "Python was not found. Install CPython or set PYTHON_EXECUTABLE."
   );
 }
 
-function createPythonEnvironment(sourcePath, base = process.env) {
+function createPythonEnvironment(sourcePath, sourceEnv = process.env) {
   const allowed = [
-    "PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP",
-    "HOME", "USERPROFILE", "LANG", "LC_ALL"
+    "SYSTEMROOT",
+    "WINDIR",
+    "TEMP",
+    "TMP",
+    "HOME",
+    "USERPROFILE",
+    "LANG",
+    "LC_ALL"
   ];
 
   const env = {};
+  const pathValue = sourceEnv.PATH ?? sourceEnv.Path;
+
+  if (pathValue !== undefined) {
+    env.PATH = pathValue;
+  }
 
   for (const key of allowed) {
-    if (base[key] !== undefined) env[key] = base[key];
+    if (sourceEnv[key] !== undefined) {
+      env[key] = sourceEnv[key];
+    }
   }
 
   env.PYTHONIOENCODING = "utf-8";
@@ -107,15 +141,6 @@ function createPythonEnvironment(sourcePath, base = process.env) {
   return env;
 }
 
-function normalizeTimeout(value) {
-  const number = Number(value) || DEFAULTS.timeoutMs;
-
-  return Math.max(
-    1000,
-    Math.min(number, DEFAULTS.maxTimeoutMs)
-  );
-}
-
 function parseTraceLine(line) {
   const prefix = "__CV_TRACE__";
 
@@ -124,7 +149,9 @@ function parseTraceLine(line) {
   try {
     const event = JSON.parse(line.slice(prefix.length));
 
-    if (!event || typeof event !== "object") return null;
+    if (!event || typeof event !== "object" || Array.isArray(event)) {
+      return null;
+    }
 
     return event;
   } catch {
@@ -136,14 +163,14 @@ async function createWorkspace(code, options = {}) {
   validateCode(code, options.limits || DEFAULTS);
 
   const root = options.root || os.tmpdir();
-  const directory = await fs.promises.mkdtemp(
+  const directory = await fs.mkdtemp(
     path.join(root, "codevisual-engine-")
   );
 
   const sourcePath = path.join(directory, "main.py");
 
   try {
-    await fs.promises.writeFile(sourcePath, code, "utf8");
+    await fs.writeFile(sourcePath, code, "utf8");
 
     return {
       id: crypto.randomUUID(),
@@ -151,7 +178,7 @@ async function createWorkspace(code, options = {}) {
       sourcePath
     };
   } catch (error) {
-    await fs.promises.rm(directory, {
+    await fs.rm(directory, {
       recursive: true,
       force: true
     });
@@ -171,13 +198,16 @@ function startPython(options = {}) {
   } = options;
 
   if (!executable || !sourcePath || !cwd) {
-    throw new Error("Interpreter, source file, and working directory are required.");
+    throw new Error(
+      "Interpreter, source file, and working directory are required."
+    );
   }
 
   const events = new EventEmitter();
   const timeout = normalizeTimeout(timeoutMs);
+  const outputLimit = Math.max(1024, Number(maxOutputBytes) || DEFAULTS.maxOutputBytes);
 
-  const child = spawn(executable, [...args], {
+  const child = spawn(executable, args, {
     cwd,
     env,
     windowsHide: true,
@@ -187,60 +217,110 @@ function startPython(options = {}) {
   let outputBytes = 0;
   let finished = false;
   let timedOut = false;
+  let outputLimited = false;
+  let stderrBuffer = "";
+  let timer = null;
+
+  function emitStderrLine(line) {
+    if (!line) return;
+
+    const trace = parseTraceLine(line);
+
+    if (trace) {
+      events.emit("trace", trace);
+    } else {
+      events.emit("stderr", line + "\n");
+    }
+  }
+
+  function flushStderr() {
+    if (!stderrBuffer) return;
+
+    const remaining = stderrBuffer;
+    stderrBuffer = "";
+
+    for (const line of remaining.split(/\r?\n/)) {
+      emitStderrLine(line);
+    }
+  }
 
   function finish(result) {
     if (finished) return;
 
+    flushStderr();
     finished = true;
-    clearTimeout(timer);
+
+    if (timer) clearTimeout(timer);
+
     events.emit("exit", result);
   }
 
   function capture(channel, chunk) {
     if (finished) return;
 
-    outputBytes += Buffer.byteLength(chunk);
+    outputBytes += chunk.length;
 
-    if (outputBytes > maxOutputBytes) {
-      events.emit("limit", "output");
-      child.kill();
+    if (outputBytes > outputLimit) {
+      if (!outputLimited) {
+        outputLimited = true;
+        events.emit("limit", "output");
+        child.kill();
+      }
       return;
     }
 
-    const text = chunk.toString("utf8");
+    const value = chunk.toString("utf8");
 
-    if (channel === "stderr") {
-      for (const line of text.split(/\r?\n/)) {
-        const trace = parseTraceLine(line);
+    if (channel === "stdout") {
+      events.emit("stdout", value);
+      return;
+    }
 
-        if (trace) {
-          events.emit("trace", trace);
-        } else if (line) {
-          events.emit("stderr", line + "\n");
-        }
-      }
-    } else {
-      events.emit("stdout", text);
+    stderrBuffer += value;
+
+    const lines = stderrBuffer.split(/\r?\n/);
+    stderrBuffer = lines.pop() || "";
+
+    for (const line of lines) {
+      emitStderrLine(line);
+    }
+
+    // Avoid retaining an unexpectedly large unterminated line.
+    if (stderrBuffer.length > 65536) {
+      emitStderrLine(stderrBuffer.slice(0, 65536));
+      stderrBuffer = stderrBuffer.slice(65536);
     }
   }
 
   child.stdout.on("data", chunk => capture("stdout", chunk));
   child.stderr.on("data", chunk => capture("stderr", chunk));
 
+  child.stdin.on("error", error => {
+    if (!finished) {
+      events.emit("inputError", error);
+    }
+  });
+
   child.on("error", error => {
     events.emit("error", error);
-    finish({ exitCode: null, error: error.message });
+    finish({
+      exitCode: null,
+      signal: null,
+      error: error.message,
+      timedOut
+    });
   });
 
   child.on("close", (code, signal) => {
     finish({
       exitCode: code,
       signal,
-      timedOut
+      timedOut,
+      outputLimited
     });
   });
 
-  const timer = setTimeout(() => {
+  timer = setTimeout(() => {
     if (finished) return;
 
     timedOut = true;
@@ -257,7 +337,10 @@ function startPython(options = {}) {
         throw new Error("Python input stream is closed.");
       }
 
-      if (typeof value !== "string" || value.length > 10000) {
+      if (
+        typeof value !== "string" ||
+        value.length > DEFAULTS.maxInputLength
+      ) {
         throw new Error("Invalid or oversized Python input.");
       }
 
@@ -266,13 +349,15 @@ function startPython(options = {}) {
 
     stop() {
       if (finished) return false;
-
-      child.kill();
-      return true;
+      return child.kill();
     },
 
     get finished() {
       return finished;
+    },
+
+    get outputBytes() {
+      return outputBytes;
     }
   };
 }
@@ -280,9 +365,9 @@ function startPython(options = {}) {
 module.exports = {
   DEFAULTS,
   validateCode,
+  normalizeTimeout,
   detectPython,
   createPythonEnvironment,
-  normalizeTimeout,
   parseTraceLine,
   createWorkspace,
   startPython
