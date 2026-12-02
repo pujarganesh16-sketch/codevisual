@@ -1,8 +1,9 @@
-﻿"use strict";
+"use strict";
 
 const { EventEmitter } = require("node:events");
 const fs = require("node:fs/promises");
 const core = require("./core.cjs");
+const { createDebugBridge } = require("./debugger.cjs");
 
 function createEngineManager(options = {}) {
   const sessions = new Map();
@@ -59,8 +60,15 @@ function createEngineManager(options = {}) {
     pendingRuns += 1;
 
     let workspace;
+    let debugBridge = null;
 
     try {
+      if (settings.debugger === true) {
+        debugBridge = await createDebugBridge({
+          breakpoints: settings.breakpoints
+        });
+      }
+
       const interpreter = core.detectPython();
       workspace = await core.createWorkspace(code);
 
@@ -90,7 +98,8 @@ function createEngineManager(options = {}) {
         cwd: workspace.directory,
         env: {
           ...core.createPythonEnvironment(workspace.sourcePath),
-          CV_SOURCE_FILE: workspace.sourcePath
+          CV_SOURCE_FILE: workspace.sourcePath,
+          ...(debugBridge ? debugBridge.env : {})
         },
         timeoutMs: settings.timeoutMs,
         maxOutputBytes: settings.maxOutputBytes
@@ -100,6 +109,7 @@ function createEngineManager(options = {}) {
 
       const session = {
         id: workspace.id,
+        debugBridge,
         workspace,
         process,
         events: [],
@@ -177,7 +187,15 @@ function createEngineManager(options = {}) {
         record("error", "Input stream: " + error.message);
       });
 
+      if (debugBridge) {
+        debugBridge.on("message", value => {
+          record("debug", value);
+        });
+      }
+
       process.events.on("exit", result => {
+        if (debugBridge) debugBridge.close();
+
         session.finished = true;
         session.exitCode = result.exitCode;
         session.completedAt = Date.now();
@@ -207,6 +225,8 @@ function createEngineManager(options = {}) {
         interpreter: interpreter.version
       };
     } catch (error) {
+      if (debugBridge) debugBridge.close();
+
       if (workspace) {
         await fs.rm(workspace.directory, {
           recursive: true,
@@ -244,6 +264,44 @@ function createEngineManager(options = {}) {
 
     session.process.stop();
     return { status: "stop-requested" };
+  }
+
+  function debug(id, command) {
+    const session = get(id);
+
+    if (!session || session.finished || !session.debugBridge) {
+      throw new Error("No active debug session found.");
+    }
+
+    const payload = typeof command === "string"
+      ? { command }
+      : command;
+
+    const allowed = [
+      "continue",
+      "stepInto",
+      "stepOver",
+      "stepOut",
+      "setBreakpoints"
+    ];
+
+    if (!payload || !allowed.includes(payload.command)) {
+      throw new Error("Unsupported debugger command.");
+    }
+
+    if (payload.command === "setBreakpoints") {
+      if (
+        !Array.isArray(payload.breakpoints) ||
+        payload.breakpoints.length > 5000 ||
+        !payload.breakpoints.every(
+          value => Number.isInteger(value) && value > 0
+        )
+      ) {
+        throw new Error("Invalid breakpoint list.");
+      }
+    }
+
+    return session.debugBridge.send(payload);
   }
 
   function events(id) {
@@ -325,6 +383,7 @@ function createEngineManager(options = {}) {
     get,
     input,
     stop,
+    debug,
     events,
     subscribe,
     status,

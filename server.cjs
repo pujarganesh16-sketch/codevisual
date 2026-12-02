@@ -1,9 +1,8 @@
-﻿const express = require("express");
-const { spawn, spawnSync } = require("node:child_process");
-const fs = require("node:fs/promises");
-const os = require("node:os");
-const path = require("node:path");
-const crypto = require("node:crypto");
+const express = require("express");
+const { spawnSync } = require("node:child_process");
+const { engineManager } = require("./engine/manager.cjs");
+const { createPythonTracer } = require("./engine/debugger.cjs");
+
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3001;
@@ -78,45 +77,6 @@ function emit(session, type, value) {
   }
 }
 
-function finishSession(session, code, signal) {
-  if (session.finished) return;
-
-  session.finished = true;
-  session.exitCode = code;
-  session.signal = signal;
-
-  if (session.timeout) {
-    clearTimeout(session.timeout);
-    session.timeout = null;
-  }
-
-  emit(session, "exit", { code, signal });
-
-  // End every connected SSE response after delivering the exit event.
-  for (const client of session.clients) {
-    if (!client.destroyed && !client.writableEnded) {
-      client.end();
-    }
-  }
-  session.clients.clear();
-
-  // Keep completed events available briefly for late stream consumers.
-  if (session.cleanupTimer) {
-    clearTimeout(session.cleanupTimer);
-  }
-
-  session.cleanupTimer = setTimeout(() => {
-    if (session.finished && session.clients.size === 0) {
-      sessions.delete(session.id);
-      session.events.length = 0;
-    }
-  }, 60000);
-
-  session.cleanupTimer.unref?.();
-
-  fs.rm(session.directory, { recursive: true, force: true })
-    .catch(() => {});
-}
 app.get("/api/health", (_req, res) => {
   res.json({
     status: "ok",
@@ -299,15 +259,9 @@ app.post("/api/python/run", async (req, res) => {
     }
 
     if (Buffer.byteLength(code, "utf8") > MAX_CODE_SIZE) {
-      return res.status(413).json({ error: "Python code exceeds the 500 KB limit." });
-    }
-
-    const activeCount = [...sessions.values()].filter(
-      (session) => !session.finished
-    ).length;
-
-    if (activeCount >= MAX_SESSIONS) {
-      return res.status(429).json({ error: "Too many active Python programs." });
+      return res.status(413).json({
+        error: "Python code exceeds the 500 KB limit."
+      });
     }
 
     const timeoutMs = Math.max(
@@ -315,96 +269,67 @@ app.post("/api/python/run", async (req, res) => {
       Math.min(Number(req.body?.timeoutMs) || 30000, 120000)
     );
 
-    const id = crypto.randomUUID();
-    const directory = await fs.mkdtemp(
-      path.join(os.tmpdir(), "codevisual-python-")
-    );
-    const file = path.join(directory, "main.py");
-
-    await fs.writeFile(file, code, "utf8");
-    const tracerFile = path.join(directory, "codevisual-tracer.py");
-    await fs.writeFile(tracerFile, CODEVISUAL_REAL_PYTHON_TRACER, "utf8");
-
-    const child = spawn(pythonExecutable, ["-u", tracerFile], {
-      env: { ...process.env, CV_SOURCE_FILE: file },
-      cwd: directory,
-      windowsHide: true,
-      stdio: ["pipe", "pipe", "pipe"]
+    const started = await engineManager.run(code, {
+      timeoutMs,
+      maxOutputBytes: MAX_OUTPUT_SIZE,
+      tracerCode: req.body?.debug === true
+        ? createPythonTracer()
+        : CODEVISUAL_REAL_PYTHON_TRACER,
+      debugger: req.body?.debug === true,
+      breakpoints: req.body?.breakpoints
     });
+
+    const id = started.sessionId;
 
     const session = {
       id,
-      child,
-      directory,
       events: [],
       clients: new Set(),
       finished: false,
-      outputBytes: 0,
-      timeout: null,
       cleanupTimer: null,
-      exitCode: null
+      unsubscribe: null
     };
 
     sessions.set(id, session);
 
-    function capture(type, chunk) {
-      if (session.finished) return;
+    function forward(event) {
+      if (event.type === "limit") {
+        const message = event.value === "timeout"
+          ? "\n[CODEVISUAL] Execution timed out.\n"
+          : "\n[CODEVISUAL] Output limit exceeded.\n";
 
-      const value = chunk.toString("utf8");
-      session.outputBytes += Buffer.byteLength(value, "utf8");
-
-      if (session.outputBytes > MAX_OUTPUT_SIZE) {
-        emit(session, "stderr", "\n[CODEVISUAL] Output limit exceeded.\n");
-        child.kill();
-        return;
+        emit(session, "stderr", message);
       }
 
-      emit(session, type, value);
+      emit(session, event.type, event.value);
+
+      if (event.type === "exit") {
+        session.finished = true;
+
+        for (const client of session.clients) {
+          if (!client.destroyed && !client.writableEnded) {
+            client.end();
+          }
+        }
+
+        session.clients.clear();
+
+        session.cleanupTimer = setTimeout(() => {
+          if (session.clients.size === 0) {
+            sessions.delete(session.id);
+          }
+        }, 60000);
+
+        session.cleanupTimer.unref?.();
+      }
     }
 
-    child.stdout.on("data", (chunk) => capture("stdout", chunk));
-    let traceBuffer = "";
+    // Subscribe before replaying history so no events are lost.
+    session.unsubscribe = engineManager.subscribe(id, forward);
 
-    child.stderr.on("data", (chunk) => {
-      traceBuffer += chunk.toString("utf8");
-
-      let newlineIndex;
-      while ((newlineIndex = traceBuffer.indexOf("\n")) !== -1) {
-        const line = traceBuffer.slice(0, newlineIndex).replace(/\r$/, "");
-        traceBuffer = traceBuffer.slice(newlineIndex + 1);
-
-        if (line.startsWith("__CV_TRACE__")) {
-          try {
-            emit(session, "trace", JSON.parse(line.slice("__CV_TRACE__".length)));
-          } catch {
-            capture("stderr", Buffer.from(line + "\n"));
-          }
-        } else {
-          capture("stderr", Buffer.from(line + "\n"));
-        }
-      }
-    });
-
-    child.on("error", (error) => {
-      emit(session, "error", error.message);
-      finishSession(session, 1, null);
-    });
-
-    child.on("close", (code, signal) => {
-      if (traceBuffer.length > 0) {
-        capture("stderr", Buffer.from(traceBuffer));
-        traceBuffer = "";
-      }
-      clearTimeout(session.timeout);
-      finishSession(session, code, signal);
-    });
-
-    session.timeout = setTimeout(() => {
-      if (!session.finished) {
-        emit(session, "stderr", "\n[CODEVISUAL] Execution timed out.\n");
-        child.kill();
-      }
-    }, timeoutMs);
+    for (const event of engineManager.events(id)) {
+      forward(event);
+    }
 
     res.json({
       sessionId: id,
@@ -413,7 +338,9 @@ app.post("/api/python/run", async (req, res) => {
       timeoutMs
     });
   } catch (error) {
-    res.status(500).json({ error: String(error.message || error) });
+    res.status(500).json({
+      error: String(error.message || error)
+    });
   }
 });
 
@@ -449,7 +376,9 @@ app.post("/api/python/input/:id", (req, res) => {
   const session = sessions.get(req.params.id);
 
   if (!session || session.finished) {
-    return res.status(409).json({ error: "Python process is not waiting for input." });
+    return res.status(409).json({
+      error: "Python process is not waiting for input."
+    });
   }
 
   if (typeof req.body?.input !== "string") {
@@ -460,32 +389,62 @@ app.post("/api/python/input/:id", (req, res) => {
     return res.status(413).json({ error: "Input is too long." });
   }
 
-  if (!session.child.stdin || session.child.stdin.destroyed || !session.child.stdin.writable) {
-    return res.status(409).json({ error: "Python input stream is closed." });
-  }
-
-  session.child.stdin.write(req.body.input + "\n", (error) => {
-    if (res.headersSent || res.writableEnded) return;
-
-    if (error) {
-      return res.status(500).json({ error: "Could not send input to Python." });
-    }
-
+  try {
+    engineManager.input(req.params.id, req.body.input);
     res.json({ status: "input-sent" });
-  });
+  } catch (error) {
+    res.status(409).json({
+      error: String(error.message || error)
+    });
+  }
 });
 
 app.post("/api/python/stop/:id", (req, res) => {
   const session = sessions.get(req.params.id);
 
   if (!session || session.finished) {
-    return res.status(404).json({ error: "No active Python process found." });
+    return res.status(404).json({
+      error: "No active Python process found."
+    });
   }
 
-  session.child.kill();
-  res.json({ status: "stop-requested" });
+  try {
+    engineManager.stop(req.params.id);
+    res.json({ status: "stop-requested" });
+  } catch (error) {
+    res.status(404).json({
+      error: String(error.message || error)
+    });
+  }
 });
 
+
+app.post("/api/python/debug/:id", (req, res) => {
+  const session = sessions.get(req.params.id);
+
+  if (!session || session.finished) {
+    return res.status(409).json({
+      error: "No active Python debug session."
+    });
+  }
+
+  try {
+    const result = engineManager.debug(
+      req.params.id,
+      req.body
+    );
+
+    res.json(result);
+  } catch (error) {
+    res.status(400).json({
+      error: String(error.message || error)
+    });
+  }
+});
+
+app.get("/api/python/metrics", (_req, res) => {
+  res.json(engineManager.metrics());
+});
 app.listen(PORT, "0.0.0.0", () => {
   console.log(`CODEVISUAL CPython server running at http://127.0.0.1:${PORT}`);
   console.log(`Python interpreter: ${pythonExecutable}`);

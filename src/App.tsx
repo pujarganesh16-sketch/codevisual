@@ -20,6 +20,12 @@ import {
   BookOpen,
 } from "lucide-react";
 import "./App.css";
+// CODEVISUAL CLOUD API CONNECTION
+// Local development uses the existing Vite proxy.
+// Production uses VITE_API_BASE_URL.
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? "").replace(/\/+$/, "");
+const apiUrl = (path: string): string => `${API_BASE_URL}${path}`;
+
 
 type TraceStep = {
   line: number;
@@ -223,6 +229,13 @@ function App() {
   const traceCountRef = useRef(0);
   const [currentStep, setCurrentStep] = useState(0);
 
+  // CODEVISUAL STAGE 5B LIVE DEBUGGER
+  const [debugEnabled, setDebugEnabled] = useState(false);
+  const [debugPaused, setDebugPaused] = useState(false);
+  const [debugLine, setDebugLine] = useState<number | null>(null);
+  const [debugVariables, setDebugVariables] = useState<Record<string, string>>({});
+  const [breakpoints, setBreakpoints] = useState<number[]>([]);
+
   const activeStep = steps[currentStep];
   const codeLines = useMemo(() => code.split("\n"), [code]);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -343,7 +356,7 @@ function App() {
     if (!sessionId || !running) return;
 
     try {
-      const response = await fetch(`/api/python/input/${sessionId}`, {
+      const response = await fetch(apiUrl(`/api/python/input/${sessionId}`), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ input: terminalInput })
@@ -367,14 +380,49 @@ function App() {
 
     setStatus("Stopping...");
     try {
-      await fetch(`/api/python/stop/${sessionId}`, { method: "POST" });
+      await fetch(apiUrl(`/api/python/stop/${sessionId}`), { method: "POST" });
     } catch (error) {
       queueTerminalOutput("\n[Stop error] " + String(error) + "\n");
       flushTerminalOutput();
     }
   }
 
-  async function runCode() {
+  async function sendDebugCommand(
+    command: string,
+    extra: Record<string, unknown> = {}
+  ) {
+    const sessionId = pythonSessionRef.current;
+    if (!sessionId) return;
+
+    try {
+      const response = await fetch(apiUrl(`/api/python/debug/${sessionId}`), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ command, ...extra })
+      });
+
+      const result = await response.json();
+
+      if (!response.ok) {
+        throw new Error(result.error || "Debugger command failed.");
+      }
+
+      if (
+        command === "continue" ||
+        command === "stepInto" ||
+        command === "stepOver" ||
+        command === "stepOut"
+      ) {
+        setDebugPaused(false);
+        setStatus("Running · Debugger");
+      }
+    } catch (error) {
+      queueTerminalOutput("\n[Debugger error] " + String(error) + "\n");
+      flushTerminalOutput();
+    }
+  }
+
+  async function runCode(debugMode = false) {
     if (runLockRef.current) return;
 
     runLockRef.current = true;
@@ -389,14 +437,35 @@ function App() {
     setSteps([]);
     setCurrentStep(0);
 
+    setDebugEnabled(debugMode);
+    setDebugPaused(false);
+    setDebugLine(null);
+    setDebugVariables({});
+
+    const firstExecutableLine = Math.max(
+      1,
+      code.split("\n").findIndex(line => {
+        const trimmed = line.trim();
+        return trimmed.length > 0 && !trimmed.startsWith("#");
+      }) + 1
+    );
+
+    const runBreakpoints = debugMode
+      ? (breakpoints.length > 0 ? breakpoints : [firstExecutableLine])
+      : [];
+
+    if (debugMode && breakpoints.length === 0) {
+      setBreakpoints(runBreakpoints);
+    }
+
     let completed = false;
     let activeReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
 
     try {
-      const response = await fetch("/api/python/run", {
+      const response = await fetch(apiUrl("/api/python/run"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ code, timeoutMs: 30000 })
+        body: JSON.stringify({ code, timeoutMs: 30000, debug: debugMode, breakpoints: runBreakpoints })
       });
 
       const result = await response.json();
@@ -410,9 +479,9 @@ function App() {
       }
 
       pythonSessionRef.current = sessionId;
-      setStatus("Running · CPython");
+      setStatus(debugMode ? "Running · Debugger" : "Running · CPython");
 
-      const stream = await fetch(`/api/python/events/${sessionId}`);
+      const stream = await fetch(apiUrl(`/api/python/events/${sessionId}`));
       if (!stream.ok || !stream.body) {
         throw new Error("Python output stream unavailable.");
       }
@@ -480,6 +549,27 @@ function App() {
               // the currently selected visualizer step.
               setSteps(previous => [...previous, traceStep].slice(-5000));
             }
+          } else if (event.type === "debug") {
+            const debugEvent = event.value as {
+              type?: string;
+              line?: number;
+              function?: string;
+              depth?: number;
+              variables?: Record<string, string>;
+            };
+
+            if (debugEvent.type === "paused") {
+              setDebugPaused(true);
+              setDebugLine(
+                Number.isInteger(debugEvent.line) ? debugEvent.line! : null
+              );
+              setDebugVariables(
+                debugEvent.variables && typeof debugEvent.variables === "object"
+                  ? debugEvent.variables
+                  : {}
+              );
+              setStatus("Paused · Debugger");
+            }
           } else if (event.type === "stdout" || event.type === "stderr") {
             queueTerminalOutput(String(event.value));
           } else if (event.type === "error") {
@@ -491,6 +581,7 @@ function App() {
             };
 
             completed = true;
+            setDebugPaused(false);
             flushTerminalOutput();
             setStatus(exit.code === 0 ? "Completed · CPython" :
               exit.signal ? "Stopped · CPython" : "Error · CPython");
@@ -519,7 +610,7 @@ function App() {
       const unfinishedSession = pythonSessionRef.current;
 
       if (!completed && unfinishedSession) {
-        await fetch(`/api/python/stop/${unfinishedSession}`, {
+        await fetch(apiUrl(`/api/python/stop/${unfinishedSession}`), {
           method: "POST"
         }).catch(() => undefined);
       }
@@ -540,6 +631,11 @@ function App() {
     setOutput("Your program output will appear here.");
     setSteps([]);
     setCurrentStep(0);
+    setDebugEnabled(false);
+    setDebugPaused(false);
+    setDebugLine(null);
+    setDebugVariables({});
+    setBreakpoints([]);
     setStatus("Ready");
   }
   return (
@@ -737,18 +833,31 @@ function App() {
       <div
         key={index}
         className={
-          activeStep?.line === index + 1
+          activeStep?.line === index + 1 || debugLine === index + 1
             ? "active-line-number"
             : ""
         }
+        onClick={() => setBreakpoints(previous =>
+          previous.includes(index + 1)
+            ? previous.filter(line => line !== index + 1)
+            : [...previous, index + 1].sort((a, b) => a - b)
+        )}
+        title={breakpoints.includes(index + 1)
+          ? "Remove breakpoint"
+          : "Add breakpoint"}
+        style={{
+          cursor: "pointer",
+          color: breakpoints.includes(index + 1) ? "#ff6262" : undefined,
+          fontWeight: breakpoints.includes(index + 1) ? 800 : undefined
+        }}
       >
-        {index + 1}
+        {breakpoints.includes(index + 1) ? "● " : ""}{index + 1}
       </div>
     ))}
   </div>
 
   <div className="code-editor-wrapper">
-    <DeferredCodeHighlight code={code} activeLine={activeStep?.line} highlightRef={highlightLayerRef} />
+    <DeferredCodeHighlight code={code} activeLine={debugLine ?? activeStep?.line} highlightRef={highlightLayerRef} />
 
     <textarea
       className="code-editor"
@@ -1111,6 +1220,107 @@ function App() {
               <span className="terminal-status">{status}</span>
             </div>
 
+            {debugEnabled && (
+              <div
+                style={{
+                  padding: 12,
+                  margin: "10px 12px",
+                  border: "1px solid rgba(139,121,255,0.35)",
+                  borderRadius: 10,
+                  background: "rgba(139,121,255,0.07)"
+                }}
+              >
+                <div style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 8,
+                  flexWrap: "wrap",
+                  marginBottom: 10
+                }}>
+                  <strong>Live Python Debugger</strong>
+                  <span style={{ fontSize: 12, opacity: 0.8 }}>
+                    {debugPaused
+                      ? `Paused at line ${debugLine ?? "?"}`
+                      : running ? "Executing" : "Finished"}
+                  </span>
+                </div>
+
+                <div style={{
+                  display: "flex",
+                  flexWrap: "wrap",
+                  gap: 7,
+                  marginBottom: 12
+                }}>
+                  {[
+                    ["Continue", "continue"],
+                    ["Step Into", "stepInto"],
+                    ["Step Over", "stepOver"],
+                    ["Step Out", "stepOut"]
+                  ].map(([label, command]) => (
+                    <button
+                      key={command}
+                      type="button"
+                      disabled={!debugPaused}
+                      onClick={() => void sendDebugCommand(command)}
+                      style={{
+                        padding: "7px 10px",
+                        borderRadius: 7,
+                        border: "1px solid rgba(139,121,255,0.4)",
+                        background: debugPaused
+                          ? "rgba(139,121,255,0.18)"
+                          : "rgba(128,128,128,0.08)",
+                        color: "inherit",
+                        opacity: debugPaused ? 1 : 0.45,
+                        cursor: debugPaused ? "pointer" : "not-allowed"
+                      }}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                <div style={{ fontSize: 12, opacity: 0.8, marginBottom: 7 }}>
+                  Breakpoints: {breakpoints.length
+                    ? breakpoints.join(", ")
+                    : "None"}
+                  {" · Click editor line numbers to toggle"}
+                </div>
+
+                <div style={{
+                  fontWeight: 700,
+                  fontSize: 12,
+                  marginBottom: 6
+                }}>
+                  Variables at the paused line
+                </div>
+
+                {Object.keys(debugVariables).length === 0 ? (
+                  <div style={{ fontSize: 12, opacity: 0.65 }}>
+                    {debugPaused
+                      ? "No local variables at this point."
+                      : "Variables appear when execution pauses."}
+                  </div>
+                ) : (
+                  <div style={{
+                    display: "grid",
+                    gridTemplateColumns: "minmax(80px, 0.7fr) minmax(0, 1.3fr)",
+                    gap: "5px 10px",
+                    fontFamily: "monospace",
+                    fontSize: 12,
+                    overflowWrap: "anywhere"
+                  }}>
+                    {Object.entries(debugVariables).map(([name, value]) => (
+                      <div key={name} style={{ display: "contents" }}>
+                        <strong>{name}</strong>
+                        <span>{value}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="terminal-body" ref={terminalBodyRef} onScroll={(event) => { const element = event.currentTarget; terminalAtBottomRef.current = element.scrollHeight - element.scrollTop - element.clientHeight < 48; }}>
               <div className="terminal-welcome">
                 <span className="terminal-prompt">$</span>
@@ -1158,6 +1368,25 @@ function App() {
           </div>
 
           <div className="action-buttons">
+            <button
+              type="button"
+              onClick={() => runCode(true)}
+              disabled={running}
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 7,
+                padding: "10px 15px",
+                borderRadius: 9,
+                border: "1px solid #8b79ff",
+                background: "rgba(139,121,255,0.14)",
+                color: "inherit",
+                cursor: running ? "not-allowed" : "pointer",
+                fontWeight: 700
+              }}
+            >
+              ◉ Debug
+            </button>
             <button type="button" className="studio-visualizer-launch" onClick={() => setStudioView("visualizer")}>
               <Eye size={16} /> Live Visualizer
               {steps.length > 0 && <span className="studio-trace-count">{steps.length}</span>}
@@ -1169,7 +1398,7 @@ function App() {
 
             <button
               className="run-button"
-              onClick={runCode}
+              onClick={() => runCode(false)}
               disabled={running}
             >
               <Play size={16} fill="currentColor" />

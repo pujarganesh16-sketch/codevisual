@@ -1,6 +1,8 @@
-
 .env
 .env.*
-backups/
-node_modules/
-.git/
+!.env.example
+node_modules
+backups
+.git
+server
+tests
