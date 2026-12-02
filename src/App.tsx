@@ -1,4 +1,4 @@
-import GlobalAITutor from "./GlobalAITutor";
+﻿import GlobalAITutor from "./GlobalAITutor";
 import WorkspaceErrorBoundary from "./WorkspaceErrorBoundary";
 
 import { lazy, Suspense, memo, useDeferredValue, useEffect, useMemo, useState, useRef } from "react";
@@ -29,6 +29,8 @@ const apiUrl = (path: string): string => `${API_BASE_URL}${path}`;
 
 type TraceStep = {
   line: number;
+  sequence?: number;
+  timestamp?: number;
   variables: Record<string, string>;
   kind?: "line" | "call" | "return" | "exception";
   function?: string;
@@ -222,6 +224,7 @@ function App() {
   const [running, setRunning] = useState(false);
   const [terminalInput, setTerminalInput] = useState("");
   const pythonSessionRef = useRef<string | null>(null);
+  const pythonWorkerRef = useRef<Worker | null>(null);
   // CODEVISUAL_STAGE62_PERFORMANCE_GUARD
   const runLockRef = useRef(false);
   const runGenerationRef = useRef(0);
@@ -375,51 +378,32 @@ function App() {
   }
 
   async function stopPythonExecution() {
-    const sessionId = pythonSessionRef.current;
-    if (!sessionId) return;
+    setStatus("Stopping browser Python...");
 
-    setStatus("Stopping...");
-    try {
-      await fetch(apiUrl(`/api/python/stop/${sessionId}`), { method: "POST" });
-    } catch (error) {
-      queueTerminalOutput("\n[Stop error] " + String(error) + "\n");
-      flushTerminalOutput();
+    runGenerationRef.current += 1;
+
+    if (pythonWorkerRef.current) {
+      pythonWorkerRef.current.terminate();
+      pythonWorkerRef.current = null;
     }
+
+    pythonSessionRef.current = null;
+    runLockRef.current = false;
+    setDebugPaused(false);
+    setRunning(false);
+    setStatus("Stopped");
+    queueTerminalOutput("\n[CODEVISUAL] Python execution stopped.\n");
+    flushTerminalOutput();
   }
 
   async function sendDebugCommand(
-    command: string,
-    extra: Record<string, unknown> = {}
+    _command: string,
+    _extra: Record<string, unknown> = {}
   ) {
-    const sessionId = pythonSessionRef.current;
-    if (!sessionId) return;
-
-    try {
-      const response = await fetch(apiUrl(`/api/python/debug/${sessionId}`), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ command, ...extra })
-      });
-
-      const result = await response.json();
-
-      if (!response.ok) {
-        throw new Error(result.error || "Debugger command failed.");
-      }
-
-      if (
-        command === "continue" ||
-        command === "stepInto" ||
-        command === "stepOver" ||
-        command === "stepOut"
-      ) {
-        setDebugPaused(false);
-        setStatus("Running · Debugger");
-      }
-    } catch (error) {
-      queueTerminalOutput("\n[Debugger error] " + String(error) + "\n");
-      flushTerminalOutput();
-    }
+    queueTerminalOutput(
+      "\n[CODEVISUAL] Browser execution currently supports recorded execution snapshots, not live debugger pause/step controls.\n"
+    );
+    flushTerminalOutput();
   }
 
   async function runCode(debugMode = false) {
@@ -431,8 +415,9 @@ function App() {
     setIsPlaying(false);
     setRunning(true);
     setTerminalInput("");
-    setStatus("Starting CPython...");
+    setStatus("Starting browser Python...");
     clearTerminalOutput();
+
     traceCountRef.current = 0;
     setSteps([]);
     setCurrentStep(0);
@@ -442,186 +427,163 @@ function App() {
     setDebugLine(null);
     setDebugVariables({});
 
-    const firstExecutableLine = Math.max(
-      1,
-      code.split("\n").findIndex(line => {
-        const trimmed = line.trim();
-        return trimmed.length > 0 && !trimmed.startsWith("#");
-      }) + 1
-    );
-
-    const runBreakpoints = debugMode
-      ? (breakpoints.length > 0 ? breakpoints : [firstExecutableLine])
-      : [];
-
-    if (debugMode && breakpoints.length === 0) {
-      setBreakpoints(runBreakpoints);
-    }
-
     let completed = false;
-    let activeReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+    let success = false;
 
     try {
-      const response = await fetch(apiUrl("/api/python/run"), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ code, timeoutMs: 30000, debug: debugMode, breakpoints: runBreakpoints })
-      });
+      let worker = pythonWorkerRef.current;
 
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error || "Python start failed.");
+      if (!worker) {
+        worker = new Worker(
+          new URL("./python.worker.ts", import.meta.url),
+          { type: "module" }
+        );
 
-      if (runId !== runGenerationRef.current) return;
-
-      const sessionId = String(result.sessionId);
-      if (!sessionId || sessionId === "undefined") {
-        throw new Error("Python server returned no session ID.");
+        pythonWorkerRef.current = worker;
       }
 
-      pythonSessionRef.current = sessionId;
-      setStatus(debugMode ? "Running · Debugger" : "Running · CPython");
+      setStatus("Loading browser Python runtime...");
 
-      const stream = await fetch(apiUrl(`/api/python/events/${sessionId}`));
-      if (!stream.ok || !stream.body) {
-        throw new Error("Python output stream unavailable.");
-      }
+      await new Promise<void>((resolve, reject) => {
+        let settled = false;
 
-      activeReader = stream.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = "";
+        const timeout = window.setTimeout(() => {
+          if (settled) return;
+          settled = true;
 
-      while (true) {
-        const part = await activeReader.read();
-        if (part.done) break;
-        if (runId !== runGenerationRef.current) break;
+          if (pythonWorkerRef.current) {
+            pythonWorkerRef.current.terminate();
+            pythonWorkerRef.current = null;
+          }
 
-        buffer += decoder.decode(part.value, { stream: true });
-        const messages = buffer.split(/\r?\n\r?\n/);
-        buffer = messages.pop() || "";
+          reject(
+            new Error(
+              "Execution exceeded 60 seconds. The worker was restarted."
+            )
+          );
+        }, 60000);
 
-        for (const message of messages) {
-          const line = message.split(/\r?\n/).find(x => x.startsWith("data:"));
-          if (!line) continue;
+        const finish = (error?: Error) => {
+          if (settled) return;
+          settled = true;
+          window.clearTimeout(timeout);
 
-          const event = JSON.parse(line.slice(5).trimStart()) as {
+          if (error) reject(error);
+          else resolve();
+        };
+
+        worker!.onmessage = (event: MessageEvent) => {
+          if (runId !== runGenerationRef.current) {
+            finish();
+            return;
+          }
+
+          const rawMessage = typeof event.data === "string"
+            ? (() => {
+                try {
+                  return JSON.parse(event.data);
+                } catch {
+                  return { type: "output", value: event.data };
+                }
+              })()
+            : event.data;
+
+          const message = rawMessage as {
             type: string;
-            value: unknown;
+            value?: unknown;
+            success?: boolean;
           };
 
-          if (event.type === "trace") {
-            const trace = event.value as {
-              line: number;
-              variables: Record<string, string>;
-              step?: number;
-              function?: string;
-              kind?: "line" | "call" | "return" | "exception";
-              changed?: Record<string, { before: string | null; after: string }>;
-              returnValue?: string;
-              exceptionType?: string;
-              exceptionMessage?: string;
-              branch?: "condition-true" | "condition-false";
-            };
+          if (message.type === "status") {
+            setStatus(String(message.value));
+          }
+
+          if (message.type === "output") {
+            queueTerminalOutput(String(message.value));
+          }
+
+          if (message.type === "error") {
+            queueTerminalOutput(
+              "\n[Python error] " + String(message.value) + "\n"
+            );
+            success = false;
+          }
+
+          if (message.type === "trace") {
+            const trace = message.value as TraceStep;
 
             if (
+              trace &&
               Number.isInteger(trace.line) &&
               trace.line > 0 &&
               trace.variables &&
               typeof trace.variables === "object"
             ) {
-              traceCountRef.current = Math.min(
-                traceCountRef.current + 1,
-                5000
-              );
+              traceCountRef.current += 1;
 
-              const traceStep: TraceStep = {
-                line: trace.line,
-                variables: trace.variables,
-                kind: trace.kind || "line",
-                function: trace.function,
-                changed: trace.changed,
-                returnValue: trace.returnValue,
-                exceptionType: trace.exceptionType,
-                exceptionMessage: trace.exceptionMessage,
-                branch: trace.branch
-              };
+              if (traceCountRef.current <= 5000) {
+                setSteps(previous =>
+                  [...previous, trace].slice(-5000)
+                );
 
-              // Collect real execution snapshots without moving
-              // the currently selected visualizer step.
-              setSteps(previous => [...previous, traceStep].slice(-5000));
+                setDebugLine(trace.line);
+                setDebugVariables(trace.variables);
+              }
             }
-          } else if (event.type === "debug") {
-            const debugEvent = event.value as {
-              type?: string;
-              line?: number;
-              function?: string;
-              depth?: number;
-              variables?: Record<string, string>;
-            };
+          }
 
-            if (debugEvent.type === "paused") {
-              setDebugPaused(true);
-              setDebugLine(
-                Number.isInteger(debugEvent.line) ? debugEvent.line! : null
-              );
-              setDebugVariables(
-                debugEvent.variables && typeof debugEvent.variables === "object"
-                  ? debugEvent.variables
-                  : {}
-              );
-              setStatus("Paused · Debugger");
-            }
-          } else if (event.type === "stdout" || event.type === "stderr") {
-            queueTerminalOutput(String(event.value));
-          } else if (event.type === "error") {
-            queueTerminalOutput("\n[Python error] " + String(event.value) + "\n");
-          } else if (event.type === "exit") {
-            const exit = event.value as {
-              code: number | null;
-              signal: string | null;
-            };
-
+          if (message.type === "done") {
             completed = true;
+            success = message.success === true;
+
             setDebugPaused(false);
             flushTerminalOutput();
-            setStatus(exit.code === 0 ? "Completed · CPython" :
-              exit.signal ? "Stopped · CPython" : "Error · CPython");
+
+            setStatus(
+              success
+                ? "Completed · Pyodide"
+                : "Error · Pyodide"
+            );
+
+            finish();
           }
-        }
+        };
 
-        if (completed) break;
-      }
+        worker!.onerror = (event: ErrorEvent) => {
+          finish(new Error(event.message || "Python worker failed."));
+        };
 
-      flushTerminalOutput();
-      if (!completed && runId === runGenerationRef.current) {
-        throw new Error("Python stream ended unexpectedly.");
-      }
+        worker!.postMessage({
+          type: "run",
+          code,
+          debug: debugMode
+        });
+      });
+
     } catch (error) {
       if (runId === runGenerationRef.current) {
-        queueTerminalOutput("\n[CODEVISUAL] " + String(error) + "\n");
+        queueTerminalOutput(
+          "\n[CODEVISUAL] " + String(error) + "\n"
+        );
+
         flushTerminalOutput();
-        setStatus("Error · CPython");
+        setStatus("Error · Pyodide");
       }
     } finally {
-      if (activeReader) {
-        await activeReader.cancel().catch(() => undefined);
-        activeReader.releaseLock();
-      }
-
-      const unfinishedSession = pythonSessionRef.current;
-
-      if (!completed && unfinishedSession) {
-        await fetch(apiUrl(`/api/python/stop/${unfinishedSession}`), {
-          method: "POST"
-        }).catch(() => undefined);
-      }
+      flushTerminalOutput();
 
       if (runId === runGenerationRef.current) {
         pythonSessionRef.current = null;
         runLockRef.current = false;
         setRunning(false);
+
+        if (!completed && success) {
+          setStatus("Completed · Pyodide");
+        }
       }
     }
   }
+
   function resetCode() {
     if (runLockRef.current) return;
 
@@ -851,7 +813,7 @@ function App() {
           fontWeight: breakpoints.includes(index + 1) ? 800 : undefined
         }}
       >
-        {breakpoints.includes(index + 1) ? "● " : ""}{index + 1}
+        {breakpoints.includes(index + 1) ? "â— " : ""}{index + 1}
       </div>
     ))}
   </div>
@@ -1284,7 +1246,7 @@ function App() {
                   Breakpoints: {breakpoints.length
                     ? breakpoints.join(", ")
                     : "None"}
-                  {" · Click editor line numbers to toggle"}
+                  {" Â· Click editor line numbers to toggle"}
                 </div>
 
                 <div style={{
@@ -1385,7 +1347,7 @@ function App() {
                 fontWeight: 700
               }}
             >
-              ◉ Debug
+              â—‰ Debug
             </button>
             <button type="button" className="studio-visualizer-launch" onClick={() => setStudioView("visualizer")}>
               <Eye size={16} /> Live Visualizer
@@ -1426,6 +1388,9 @@ function App() {
 }
 
 export default App;
+
+
+
 
 
 
