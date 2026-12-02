@@ -1,0 +1,305 @@
+﻿/* ======================================================
+   CODEVISUAL PREMIUM EXPERIENCE STAGES 35-40
+   35 Learning interface
+   36 Responsive navigation
+   37 Interactive learning feedback
+   38 Code studio
+   39 Personalization and accessibility
+   40 Final visual polish
+   ====================================================== */
+
+:root {
+  --cv-premium-bg: #080d19;
+  --cv-premium-panel: #111b2e;
+  --cv-premium-panel-2: #17243b;
+  --cv-premium-border: rgba(148,163,184,.16);
+  --cv-premium-text: #f1f5ff;
+  --cv-premium-muted: #9aaac2;
+  --cv-premium-accent: #818cf8;
+  --cv-premium-cyan: #22d3ee;
+  --cv-premium-green: #34d399;
+  --cv-premium-radius: 16px;
+  --cv-premium-shadow: 0 16px 44px rgba(0,0,0,.2);
+}
+
+html {
+  scroll-padding-top: 24px;
+}
+
+body {
+  color: var(--cv-premium-text);
+  background-color: var(--cv-premium-bg);
+}
+
+button, a, input, textarea, select {
+  -webkit-tap-highlight-color: transparent;
+}
+
+button, a {
+  touch-action: manipulation;
+}
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible {
+  outline: 2px solid var(--cv-premium-cyan);
+  outline-offset: 3px;
+}
+
+/* STAGE 35: LEARNING EXPERIENCE */
+
+.lesson-card,
+.academy-card,
+.quiz-card,
+.challenge-card,
+.project-card,
+.interview-card,
+.learning-card,
+.achievement-card,
+.course-card {
+  border: 1px solid var(--cv-premium-border);
+  border-radius: var(--cv-premium-radius);
+  background: linear-gradient(
+    145deg,
+    rgba(24,37,61,.96),
+    rgba(13,21,37,.98)
+  );
+  box-shadow: var(--cv-premium-shadow);
+  transition:
+    transform .22s ease,
+    border-color .22s ease,
+    box-shadow .22s ease;
+}
+
+.lesson-card:hover,
+.academy-card:hover,
+.quiz-card:hover,
+.challenge-card:hover,
+.project-card:hover,
+.interview-card:hover,
+.learning-card:hover,
+.achievement-card:hover,
+.course-card:hover {
+  transform: translateY(-3px);
+  border-color: rgba(129,140,248,.55);
+  box-shadow: 0 18px 45px rgba(0,0,0,.27),
+              0 0 24px rgba(99,102,241,.09);
+}
+
+.progress-track,
+.progress-bar,
+[role="progressbar"] {
+  overflow: hidden;
+  border-radius: 999px;
+}
+
+.progress-track > *,
+.progress-bar > * {
+  transition: width .65s cubic-bezier(.2,.75,.25,1);
+}
+
+/* STAGE 36: RESPONSIVE NAVIGATION */
+
+.sidebar,
+.app-sidebar,
+.navigation-sidebar {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(129,140,248,.35) transparent;
+}
+
+.sidebar a,
+.app-sidebar a,
+.navigation-sidebar a,
+.nav-link {
+  transition:
+    background .2s ease,
+    color .2s ease,
+    transform .2s ease;
+}
+
+.sidebar a:hover,
+.app-sidebar a:hover,
+.navigation-sidebar a:hover,
+.nav-link:hover {
+  background-color: rgba(129,140,248,.11);
+  color: #fff;
+}
+
+@media (max-width: 900px) {
+  .workspace {
+    grid-template-columns: minmax(0,1fr);
+  }
+
+  .sidebar,
+  .app-sidebar,
+  .navigation-sidebar {
+    max-width: 100%;
+  }
+}
+
+@media (max-width: 600px) {
+  .lesson-card,
+  .academy-card,
+  .quiz-card,
+  .challenge-card,
+  .project-card,
+  .interview-card,
+  .learning-card {
+    border-radius: 13px;
+  }
+
+  button {
+    min-height: 38px;
+  }
+
+  input,
+  textarea,
+  select {
+    max-width: 100%;
+  }
+
+  pre {
+    max-width: 100%;
+    overflow-x: auto;
+  }
+}
+
+/* STAGE 37: LEARNING FEEDBACK */
+
+.score,
+.xp,
+.xp-value,
+.achievement,
+.success-message {
+  transition:
+    color .2s ease,
+    background .2s ease,
+    transform .25s ease;
+}
+
+.success-message,
+.success-state {
+  animation: cvPremiumAppear .35s ease both;
+}
+
+.progress-fill,
+.progress-indicator {
+  transition: width .7s cubic-bezier(.2,.75,.25,1);
+}
+
+@keyframes cvPremiumAppear {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* STAGE 38: CODE STUDIO */
+
+.editor-panel,
+.visualizer-panel,
+.output-panel,
+.code-editor-panel,
+.terminal-panel {
+  border: 1px solid var(--cv-premium-border);
+  border-radius: var(--cv-premium-radius);
+  box-shadow: var(--cv-premium-shadow);
+  overflow: hidden;
+}
+
+.editor-panel:focus-within,
+.code-editor-panel:focus-within {
+  border-color: rgba(129,140,248,.65);
+  box-shadow: 0 0 0 3px rgba(129,140,248,.09);
+}
+
+.editor-panel textarea,
+.code-editor,
+.workspace textarea,
+pre,
+code,
+.terminal,
+.output-terminal {
+  font-family:
+    "JetBrains Mono",
+    "Cascadia Code",
+    Consolas,
+    monospace;
+  font-variant-ligatures: none;
+  tab-size: 4;
+}
+
+.editor-panel textarea,
+.code-editor,
+.workspace textarea {
+  line-height: 1.75;
+  caret-color: var(--cv-premium-cyan);
+}
+
+.output-panel,
+.terminal-panel,
+.output-terminal {
+  background: #070c16;
+}
+
+/* STAGE 39: PERSONALIZATION AND ACCESSIBILITY */
+
+[data-theme="light"] {
+  --cv-premium-bg: #f4f7fc;
+  --cv-premium-panel: #ffffff;
+  --cv-premium-panel-2: #eaf0fa;
+  --cv-premium-border: rgba(51,65,85,.18);
+  --cv-premium-text: #172033;
+  --cv-premium-muted: #52627a;
+}
+
+[data-text-size="large"] {
+  font-size: 1.08rem;
+}
+
+[data-text-size="small"] {
+  font-size: .94rem;
+}
+
+:where(button, a, input, textarea, select) {
+  font-family: inherit;
+}
+
+:where(p, li, label) {
+  line-height: 1.65;
+}
+
+/* STAGE 40: FINAL VISUAL POLISH */
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(129,140,248,.35) transparent;
+}
+
+::selection {
+  background: rgba(99,102,241,.4);
+  color: white;
+}
+
+img {
+  height: auto;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+  }
+}
+
+/* END CODEVISUAL PREMIUM EXPERIENCE STAGES 35-40 */
