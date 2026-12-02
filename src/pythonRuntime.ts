@@ -1,6 +1,5 @@
-﻿
+
 // CODEVISUAL STAGE 4: Browser Python capabilities.
-// Pyodide provides CPython-compatible language semantics through WebAssembly.
 // Availability of native extensions and OS-specific features is runtime-dependent.
 export const PYTHON_RUNTIME_CAPABILITIES = {
   runtime: "Pyodide",

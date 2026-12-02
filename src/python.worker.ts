@@ -149,7 +149,8 @@ async function loadRequestedPythonPackages(
     throw new Error(
       `[CODEVISUAL] Could not load requested Python package(s): ${packages.join(", ")}. ` +
       `Check your internet connection and confirm these packages are supported by the deployed Pyodide version. ` +
-      `Details: ${detail}`
+      `Details: ${detail}`,
+      { cause: error }
     );
   }
 }

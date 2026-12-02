@@ -11912,7 +11912,7 @@ body,
 
 
 /* =========================================================
-   CODEVISUAL STAGE 85 â€” DEDICATED PYTHON STUDIO WORKSPACE
+   CODEVISUAL STAGE 85 Ã¢â‚¬â€ DEDICATED PYTHON STUDIO WORKSPACE
    Existing editor, execution trace and terminal are preserved.
    ========================================================= */
 
@@ -12234,7 +12234,7 @@ body,
   }
 }
 
-/* STAGE 85C â€” LARGE EDITOR, COMPACT TERMINAL, MATCHING HEIGHTS */
+/* STAGE 85C Ã¢â‚¬â€ LARGE EDITOR, COMPACT TERMINAL, MATCHING HEIGHTS */
 @media (min-width: 901px) {
   .studio .workspace {
     display: grid !important;
@@ -12302,7 +12302,7 @@ body,
   }
 }
 
-/* STAGE 85D â€” CONNECTED 60/40 EDITOR AND TERMINAL */
+/* STAGE 85D Ã¢â‚¬â€ CONNECTED 60/40 EDITOR AND TERMINAL */
 @media (min-width: 901px) {
   .studio .workspace {
     column-gap: 0 !important;
@@ -12334,7 +12334,7 @@ body,
   }
 }
 
-/* STAGE 85E â€” TRUE EDGE-TO-EDGE 60/40 PANELS */
+/* STAGE 85E Ã¢â‚¬â€ TRUE EDGE-TO-EDGE 60/40 PANELS */
 @media (min-width: 901px) {
   .studio .workspace {
     position: relative !important;
@@ -12709,8 +12709,6 @@ body,
     bottom: 0 !important;
   }
 }
-
-/* STAGE 93 CPYTHON INPUT */
 .cv-python-input {
   display: flex;
   align-items: center;

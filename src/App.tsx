@@ -383,6 +383,7 @@ function App() {
     _command: string,
     _extra: Record<string, unknown> = {}
   ) {
+    void _extra;
     queueTerminalOutput(
       "\n[CODEVISUAL] Browser execution currently supports recorded execution snapshots, not live debugger pause/step controls.\n"
     );
