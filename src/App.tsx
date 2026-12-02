@@ -20,11 +20,6 @@ import {
   BookOpen,
 } from "lucide-react";
 import "./App.css";
-// CODEVISUAL CLOUD API CONNECTION
-// Local development uses the existing Vite proxy.
-// Production uses VITE_API_BASE_URL.
-const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? "").replace(/\/+$/, "");
-const apiUrl = (path: string): string => `${API_BASE_URL}${path}`;
 
 
 type TraceStep = {
@@ -355,26 +350,14 @@ function App() {
     ? getStepExplanation(activeStep, activeLineText)
     : "";
   async function sendPythonInput() {
-    const sessionId = pythonSessionRef.current;
-    if (!sessionId || !running) return;
+    if (!running) return;
 
-    try {
-      const response = await fetch(apiUrl(`/api/python/input/${sessionId}`), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ input: terminalInput })
-      });
+    queueTerminalOutput(
+      "\n[CODEVISUAL] Interactive input() is not supported by the browser Python worker yet. Use code that does not wait for terminal input.\n"
+    );
 
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error || "Input failed.");
-
-      queueTerminalOutput(terminalInput + "\n");
-      flushTerminalOutput();
-      setTerminalInput("");
-    } catch (error) {
-      queueTerminalOutput("\n[Input error] " + String(error) + "\n");
-      flushTerminalOutput();
-    }
+    flushTerminalOutput();
+    setTerminalInput("");
   }
 
   async function stopPythonExecution() {
