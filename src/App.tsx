@@ -1,10 +1,8 @@
-﻿import GlobalAITutor from "./GlobalAITutor";
+import GlobalAITutor from "./GlobalAITutor";
 import WorkspaceErrorBoundary from "./WorkspaceErrorBoundary";
+import type { ProjectFile } from "./ProjectWorkspace";
 
-import { lazy, Suspense, memo, useDeferredValue, useEffect, useMemo, useState, useRef } from "react";
-import Prism from "prismjs";
-import "prismjs/components/prism-python";
-import "prismjs/themes/prism-tomorrow.css";
+import { lazy, memo, startTransition, Suspense, useCallback, useDeferredValue, useEffect, useMemo, useState, useRef } from "react";
 import {
   ArrowLeft,
   Play,
@@ -22,11 +20,30 @@ import {
 import "./App.css";
 
 
+// CODEVISUAL_STAGE9_ADVANCED_VISUALIZER
+type StructuredValue = {
+  kind: "primitive" | "sequence" | "mapping" | "object" | "reference" | "truncated";
+  type: string;
+  repr: string;
+  objectId?: string;
+  referenceTo?: string;
+  items?: StructuredValue[];
+  entries?: Array<{ key: StructuredValue; value: StructuredValue }>;
+  attributes?: Record<string, StructuredValue>;
+  truncated?: boolean;
+};
+
+type TraceFrame = {
+  function: string;
+  line: number;
+};
+
 type TraceStep = {
   line: number;
   sequence?: number;
   timestamp?: number;
   variables: Record<string, string>;
+  variableDetails?: Record<string, StructuredValue>;
   kind?: "line" | "call" | "return" | "exception";
   function?: string;
   changed?: Record<string, { before: string | null; after: string }>;
@@ -34,7 +51,99 @@ type TraceStep = {
   exceptionType?: string;
   exceptionMessage?: string;
   branch?: "condition-true" | "condition-false";
+  callStack?: TraceFrame[];
+  stackDepth?: number;
+  lineVisit?: number | null;
 };
+
+const StructuredValueView = memo(function StructuredValueView({
+  value,
+  depth = 0
+}: {
+  value: StructuredValue;
+  depth?: number;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const itemCount =
+    (value.items?.length ?? 0) +
+    (value.entries?.length ?? 0) +
+    (value.attributes ? Object.keys(value.attributes).length : 0);
+
+  const hasChildren = itemCount > 0 && depth < 4;
+
+  return (
+    <div className="cv9-value-node">
+      {value.kind === "reference" ? (
+        <div className="cv9-reference">
+          <span aria-hidden="true">â†—</span>
+          Reference to <strong>{value.referenceTo || "an existing object"}</strong>
+        </div>
+      ) : (
+        <>
+          <div className="cv9-value-summary">
+            <span className="cv9-value-type">{value.type}</span>
+            <code>{value.repr}</code>
+          </div>
+          {value.objectId && (
+            <span className="cv9-object-id">Object ID Â· {value.objectId}</span>
+          )}
+        </>
+      )}
+
+      {value.truncated && (
+        <small className="cv9-truncated-note">
+          Preview limited to keep large structures responsive.
+        </small>
+      )}
+
+      {hasChildren && (
+        <details className="cv9-value-details" onToggle={(event) => setExpanded(event.currentTarget.open)}>
+          <summary>Inspect {itemCount} nested value{itemCount === 1 ? "" : "s"}</summary>
+
+          {expanded && value.items && value.items.length > 0 && (
+            <div className="cv9-nested-items">
+              {value.items.map((item, index) => (
+                <div className="cv9-nested-item" key={`${value.objectId || value.type}-item-${index}`}>
+                  <span className="cv9-nested-index">[{index}]</span>
+                  <StructuredValueView value={item} depth={depth + 1} />
+                </div>
+              ))}
+            </div>
+          )}
+
+          {expanded && value.entries && value.entries.length > 0 && (
+            <div className="cv9-nested-items">
+              {value.entries.map((entry, index) => (
+                <div className="cv9-map-entry" key={`${value.objectId || value.type}-entry-${index}`}>
+                  <div>
+                    <span className="cv9-nested-label">KEY</span>
+                    <StructuredValueView value={entry.key} depth={depth + 1} />
+                  </div>
+                  <div>
+                    <span className="cv9-nested-label">VALUE</span>
+                    <StructuredValueView value={entry.value} depth={depth + 1} />
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {expanded && value.attributes && Object.entries(value.attributes).length > 0 && (
+            <div className="cv9-nested-items">
+              {Object.entries(value.attributes).map(([name, child]) => (
+                <div className="cv9-nested-item" key={`${value.objectId || value.type}-attr-${name}`}>
+                  <span className="cv9-nested-index">{name}</span>
+                  <StructuredValueView value={child} depth={depth + 1} />
+                </div>
+              ))}
+            </div>
+          )}
+        </details>
+      )}
+    </div>
+  );
+});
+// END CODEVISUAL_STAGE9_ADVANCED_VISUALIZER
 
 const starterCode = `# Welcome to CODEVISUAL!
 
@@ -51,6 +160,10 @@ for i in range(1, 6):
 
 import CommandGlyph from "./CommandGlyph";
 import WorkspaceDashboard from "./WorkspaceDashboard";
+// CODEVISUAL PERFORMANCE: load editor-only dependencies when Studio is opened.
+const PythonCodeEditor = lazy(() => import("./PythonCodeEditor"));
+const ProjectWorkspace = lazy(() => import("./ProjectWorkspace"));
+
 // CODEVISUAL STAGE 81 LAZY WORKSPACES
 const ReleaseCenter = lazy(() => import("./ReleaseCenter"));
 const PersonalizationSettings = lazy(() => import("./PersonalizationSettings"));
@@ -71,45 +184,6 @@ const DataStructureVisualizer = lazy(() => import("./DataStructureVisualizer"));
 const AlgorithmVisualizer = lazy(() => import("./AlgorithmVisualizer"));
 
 
-const DeferredCodeHighlight = memo(function DeferredCodeHighlight({
-  code,
-  activeLine,
-  highlightRef,
-}: {
-  code: string;
-  activeLine: number | undefined;
-  highlightRef: { current: HTMLPreElement | null };
-}) {
-  const deferredCode = useDeferredValue(code);
-
-  const highlightedLines = useMemo(
-    () =>
-      deferredCode.split("\n").map((line) =>
-        Prism.highlight(
-          line || " ",
-          Prism.languages.python,
-          "python"
-        )
-      ),
-    [deferredCode]
-  );
-
-  return (
-    <pre ref={highlightRef} className="code-highlight" aria-hidden="true">
-      {highlightedLines.map((html, index) => (
-        <div
-          key={index}
-          className={
-            activeLine === index + 1
-              ? "highlighted-code-line"
-              : ""
-          }
-          dangerouslySetInnerHTML={{ __html: html }}
-        />
-      ))}
-    </pre>
-  );
-});
 function App() {
   const [activePage, setActivePage] = useState('home');
   const [studioView, setStudioView] = useState<"editor" | "visualizer">("editor");
@@ -138,29 +212,128 @@ function App() {
       window.removeEventListener("keydown", handleNavigationKey);
     };
   }, [isNavOpen]);
-    const [code, setCode] = useState(() => {
+  const [projectFiles, setProjectFiles] = useState<ProjectFile[]>(() => {
     try {
-      return window.localStorage.getItem("codevisual.python-studio.code.v1") ?? starterCode;
+      const raw = window.localStorage.getItem("codevisual.project.v1");
+      if (raw) {
+        const parsed = JSON.parse(raw) as { files?: unknown };
+        if (Array.isArray(parsed.files) && parsed.files.length > 0 && parsed.files.length <= 1000) {
+          const valid = parsed.files.filter((item): item is ProjectFile => Boolean(
+            item && typeof item === "object" &&
+            typeof (item as ProjectFile).path === "string" &&
+            typeof (item as ProjectFile).content === "string" &&
+            (item as ProjectFile).path.length <= 240 &&
+            !(item as ProjectFile).path.startsWith("/") &&
+            !(item as ProjectFile).path.includes("\\") &&
+            (item as ProjectFile).path.split("/").every((part) => part && part !== "." && part !== "..")
+          ));
+          if (valid.length > 0 && valid.length === parsed.files.length) return valid;
+        }
+      }
+    } catch { /* Recover from an invalid project record using the legacy editor file. */ }
+    try {
+      return [{ path: "main.py", content: window.localStorage.getItem("codevisual.python-studio.code.v1") ?? starterCode }];
     } catch {
-      return starterCode;
+      return [{ path: "main.py", content: starterCode }];
     }
   });
+  const [activeFilePath, setActiveFilePath] = useState(() => {
+    try {
+      const saved = window.localStorage.getItem("codevisual.project.active.v1");
+      return saved && projectFiles.some((file) => file.path === saved) ? saved : (projectFiles[0]?.path ?? "main.py");
+    } catch { return projectFiles[0]?.path ?? "main.py"; }
+  });
+  const [code, setCode] = useState(() => projectFiles.find((file) => file.path === activeFilePath)?.content ?? starterCode);
   const [saveStatus, setSaveStatus] = useState("Saved");
 
+  function updateProjectFiles(next: ProjectFile[]) {
+    setProjectFiles(next);
+    setSaveStatus("Saving…");
+  }
+
+  const handleCodeChange = useCallback((nextCode: string) => {
+    setCode(nextCode);
+    setProjectFiles((previous) =>
+      previous.map((file) =>
+        file.path === activeFilePath ? { ...file, content: nextCode } : file
+      )
+    );
+    setSaveStatus("Saving…");
+  }, [activeFilePath]);
+
+  function saveProjectNow() {
+    const current = projectFiles.map((file) => file.path === activeFilePath ? { ...file, content: code } : file);
+    try {
+      const serialized = JSON.stringify({ version: 1, files: current });
+      if (new Blob([serialized]).size > 4 * 1024 * 1024) throw new Error("Project exceeds local browser storage limit.");
+      window.localStorage.setItem("codevisual.project.v1", serialized);
+      window.localStorage.setItem("codevisual.python-studio.code.v1", code);
+      setSaveStatus("Saved");
+    } catch { setSaveStatus("Storage full · export project"); }
+  }
+
+  function selectProjectFile(path: string) {
+    const target = projectFiles.find((file) => file.path === path);
+    if (!target) return;
+    setActiveFilePath(path);
+    setCode(target.content);
+    try { window.localStorage.setItem("codevisual.project.active.v1", path); } catch { /* Storage is optional. */ }
+  }
+
+  function createProjectFile(path: string) {
+    if (projectFiles.some((file) => file.path === path)) return;
+    const next = [...projectFiles, { path, content: "" }];
+    updateProjectFiles(next);
+    setActiveFilePath(path);
+    setCode("");
+    try { window.localStorage.setItem("codevisual.project.active.v1", path); } catch { /* Optional. */ }
+  }
+
+  function renameProjectFile(oldPath: string, newPath: string) {
+    const next = projectFiles.map((file) => file.path === oldPath ? { ...file, path: newPath } : file);
+    updateProjectFiles(next);
+    if (activeFilePath === oldPath) {
+      setActiveFilePath(newPath);
+      try { window.localStorage.setItem("codevisual.project.active.v1", newPath); } catch { /* Optional. */ }
+    }
+  }
+
+  function deleteProjectFile(path: string) {
+    if (projectFiles.length <= 1) return;
+    const next = projectFiles.filter((file) => file.path !== path);
+    updateProjectFiles(next);
+    if (activeFilePath === path) selectProjectFile(next[0].path);
+  }
+
+  function importProjectFiles(files: ProjectFile[]) {
+    updateProjectFiles(files);
+    const entry = files.find((file) => file.path === "main.py") ?? files[0];
+    setActiveFilePath(entry.path);
+    setCode(entry.content);
+    try { window.localStorage.setItem("codevisual.project.active.v1", entry.path); } catch { /* Optional. */ }
+  }
+
+  // Persist the project and legacy single-file snapshot in one debounced
+  // transaction. The previous two effects serialized/wrote overlapping data
+  // independently after every edit.
   useEffect(() => {
     const saveTimer = window.setTimeout(() => {
       try {
+        const serialized = JSON.stringify({ version: 1, files: projectFiles });
+        if (new Blob([serialized]).size > 4 * 1024 * 1024) {
+          throw new Error("Project exceeds local browser storage limit.");
+        }
+        window.localStorage.setItem("codevisual.project.v1", serialized);
         window.localStorage.setItem("codevisual.python-studio.code.v1", code);
         setSaveStatus("Saved");
       } catch {
-        setSaveStatus("Not saved");
+        setSaveStatus("Storage full · export project");
       }
     }, 450);
 
     return () => window.clearTimeout(saveTimer);
-  }, [code]);
-  const lineNumbersRef = useRef<HTMLDivElement | null>(null);
-  const highlightLayerRef = useRef<HTMLPreElement | null>(null);
+  }, [code, projectFiles]);
+
   const [output, setOutput] = useState("Your program output will appear here.");
   const outputBufferRef = useRef<string[]>([]);
   const outputFrameRef = useRef<number | null>(null);
@@ -218,6 +391,9 @@ function App() {
   const [status, setStatus] = useState("Ready");
   const [running, setRunning] = useState(false);
   const [terminalInput, setTerminalInput] = useState("");
+  const [inputRequested, setInputRequested] = useState(false);
+  const inputBufferRef = useRef<SharedArrayBuffer | null>(null);
+  const debugControlBufferRef = useRef<SharedArrayBuffer | null>(null);
   const pythonSessionRef = useRef<string | null>(null);
   const pythonWorkerRef = useRef<Worker | null>(null);
   // CODEVISUAL_STAGE62_PERFORMANCE_GUARD
@@ -233,11 +409,18 @@ function App() {
   const [debugLine, setDebugLine] = useState<number | null>(null);
   const [debugVariables, setDebugVariables] = useState<Record<string, string>>({});
   const [breakpoints, setBreakpoints] = useState<number[]>([]);
+  const [pauseOnExceptions, setPauseOnExceptions] = useState(true);
 
   const activeStep = steps[currentStep];
-  const codeLines = useMemo(() => code.split("\n"), [code]);
+  const deferredEditorCode = useDeferredValue(code);
+const codeLines = useMemo(
+  () => deferredEditorCode.split("\n"),
+  [deferredEditorCode]
+);
   const [isPlaying, setIsPlaying] = useState(false);
   const [playbackSpeed, setPlaybackSpeed] = useState(900);
+  const [traceSearch, setTraceSearch] = useState("");
+  const [traceEventFilter, setTraceEventFilter] = useState<"all" | "line" | "call" | "return" | "exception">("all");
 
   useEffect(() => {
     if (!isPlaying || steps.length === 0) return;
@@ -254,6 +437,51 @@ function App() {
 
     return () => window.clearInterval(timer);
   }, [isPlaying, playbackSpeed, steps.length]);
+
+  const deferredTraceSearch = useDeferredValue(traceSearch);
+  const filteredTraceIndices = useMemo(() => {
+    const query = deferredTraceSearch.trim().toLowerCase();
+    const matches: number[] = [];
+
+    for (let index = 0; index < steps.length; index++) {
+      const step = steps[index];
+
+      if (
+        traceEventFilter !== "all" &&
+        (step.kind || "line") !== traceEventFilter
+      ) {
+        continue;
+      }
+
+      if (query) {
+        const variableText = Object.entries(step.variables || {})
+          .flatMap(([name, value]) => [name, value])
+          .join(" ");
+        const changeText = Object.entries(step.changed || {})
+          .flatMap(([name, change]) => [name, change.before || "", change.after])
+          .join(" ");
+        const stackText = (step.callStack || [])
+          .map(frame => frame.function)
+          .join(" ");
+        const searchable = [
+          step.line,
+          step.function || "",
+          step.kind || "line",
+          variableText,
+          changeText,
+          stackText
+        ].join(" ").toLowerCase();
+
+        if (!searchable.includes(query)) continue;
+      }
+
+      matches.push(index);
+    }
+
+    return matches;
+  }, [steps, deferredTraceSearch, traceEventFilter]);
+
+  const currentTraceMatchPosition = filteredTraceIndices.indexOf(currentStep);
 
   const activeLineText = activeStep
     ? (codeLines[activeStep.line - 1] || "").trim()
@@ -349,21 +577,59 @@ function App() {
   const stepExplanation = activeStep
     ? getStepExplanation(activeStep, activeLineText)
     : "";
-  async function sendPythonInput() {
-    if (!running) return;
+  function sendPythonInput() {
+    if (!running || !inputRequested) return;
 
-    queueTerminalOutput(
-      "\n[CODEVISUAL] Interactive input() is not supported by the browser Python worker yet. Use code that does not wait for terminal input.\n"
-    );
+    const buffer = inputBufferRef.current;
 
+    if (!buffer) {
+      queueTerminalOutput(
+        "\n[CODEVISUAL] Interactive input requires browser cross-origin isolation. Restart the development server or redeploy with the Stage 3 security headers.\n"
+      );
+      flushTerminalOutput();
+      return;
+    }
+
+    const bytes = new TextEncoder().encode(terminalInput);
+    const state = new Int32Array(buffer, 0, 2);
+    const destination = new Uint8Array(buffer, 8);
+
+    if (bytes.length > destination.length) {
+      setStatus("Input is too long");
+      queueTerminalOutput(
+        "\n[CODEVISUAL] Input exceeds the 64 KB terminal input limit. Shorten your response and try again.\n"
+      );
+      flushTerminalOutput();
+      return;
+    }
+
+    destination.set(bytes);
+    queueTerminalOutput(terminalInput + "\n");
     flushTerminalOutput();
+    Atomics.store(state, 1, bytes.length);
+    Atomics.store(state, 0, 1);
+    Atomics.notify(state, 0, 1);
+
+    setInputRequested(false);
     setTerminalInput("");
+    setStatus("Executing Python...");
   }
 
   async function stopPythonExecution() {
     setStatus("Stopping browser Python...");
 
     runGenerationRef.current += 1;
+
+    const pendingInput = inputBufferRef.current;
+    if (pendingInput) {
+      const inputState = new Int32Array(pendingInput, 0, 2);
+      Atomics.store(inputState, 0, 2);
+      Atomics.notify(inputState, 0);
+    }
+
+    inputBufferRef.current = null;
+    debugControlBufferRef.current = null;
+    setInputRequested(false);
 
     if (pythonWorkerRef.current) {
       pythonWorkerRef.current.terminate();
@@ -379,15 +645,34 @@ function App() {
     flushTerminalOutput();
   }
 
-  async function sendDebugCommand(
-    _command: string,
-    _extra: Record<string, unknown> = {}
-  ) {
-    void _extra;
-    queueTerminalOutput(
-      "\n[CODEVISUAL] Browser execution currently supports recorded execution snapshots, not live debugger pause/step controls.\n"
-    );
-    flushTerminalOutput();
+  function sendDebugCommand(command: string) {
+    if (!debugPaused) return;
+
+    const buffer = debugControlBufferRef.current;
+    if (!buffer) {
+      queueTerminalOutput(
+        "\n[CODEVISUAL] The live debugger control channel is unavailable. Stop and restart the debug session.\n"
+      );
+      flushTerminalOutput();
+      return;
+    }
+
+    const commands: Record<string, number> = {
+      continue: 1,
+      stepInto: 2,
+      stepOver: 3,
+      stepOut: 4
+    };
+    const commandCode = commands[command];
+
+    if (!commandCode) return;
+
+    const control = new Int32Array(buffer);
+    Atomics.store(control, 0, commandCode);
+    Atomics.notify(control, 0, 1);
+
+    setDebugPaused(false);
+    setStatus("Executing Python...");
   }
 
   async function runCode(debugMode = false) {
@@ -399,12 +684,17 @@ function App() {
     setIsPlaying(false);
     setRunning(true);
     setTerminalInput("");
+    setInputRequested(false);
+    inputBufferRef.current = null;
+    debugControlBufferRef.current = null;
     setStatus("Starting browser Python...");
     clearTerminalOutput();
 
     traceCountRef.current = 0;
     setSteps([]);
     setCurrentStep(0);
+    setTraceSearch("");
+    setTraceEventFilter("all");
 
     setDebugEnabled(debugMode);
     setDebugPaused(false);
@@ -428,12 +718,36 @@ function App() {
 
       setStatus("Loading browser Python runtime...");
 
+      const debugControlBuffer = debugMode
+        ? typeof SharedArrayBuffer !== "undefined" && window.crossOriginIsolated
+          ? new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT)
+          : null
+        : null;
+
+      if (debugMode && !debugControlBuffer) {
+        throw new Error(
+          "The live debugger requires SharedArrayBuffer and browser cross-origin isolation. Check the COOP and COEP security headers."
+        );
+      }
+
+      debugControlBufferRef.current = debugControlBuffer;
+
       await new Promise<void>((resolve, reject) => {
         let settled = false;
 
         const timeout = window.setTimeout(() => {
           if (settled) return;
           settled = true;
+
+          const pendingInput = inputBufferRef.current;
+          if (pendingInput) {
+            const inputState = new Int32Array(pendingInput, 0, 2);
+            Atomics.store(inputState, 0, 2);
+            Atomics.notify(inputState, 0);
+          }
+
+          inputBufferRef.current = null;
+          setInputRequested(false);
 
           if (pythonWorkerRef.current) {
             pythonWorkerRef.current.terminate();
@@ -442,10 +756,12 @@ function App() {
 
           reject(
             new Error(
-              "Execution exceeded 60 seconds. The worker was restarted."
+              debugMode
+                ? "The debug session exceeded 30 minutes. The worker was restarted."
+                : "Execution or workspace saving exceeded 120 seconds. The worker was restarted."
             )
           );
-        }, 60000);
+        }, debugMode ? 30 * 60 * 1000 : 120000);
 
         const finish = (error?: Error) => {
           if (settled) return;
@@ -476,7 +792,14 @@ function App() {
             type: string;
             value?: unknown;
             success?: boolean;
+            workspaceSaved?: boolean;
+            workspacePersistenceAvailable?: boolean;
           };
+
+          if (message.type === "input-request") {
+            setInputRequested(true);
+            setStatus("Waiting for Python input...");
+          }
 
           if (message.type === "status") {
             setStatus(String(message.value));
@@ -493,26 +816,64 @@ function App() {
             success = false;
           }
 
-          if (message.type === "trace") {
-            const trace = message.value as TraceStep;
+          if (message.type === "workspace-warning") {
+            queueTerminalOutput(
+              "\n[CODEVISUAL WORKSPACE WARNING] " + String(message.value) + "\n"
+            );
+            flushTerminalOutput();
+          }
+
+          if (message.type === "trace" || message.type === "trace-batch") {
+            const receivedTraces = message.type === "trace-batch"
+              ? message.value as TraceStep[]
+              : [message.value as TraceStep];
+
+            const validTraces = receivedTraces.filter(
+              (trace): trace is TraceStep =>
+                Boolean(
+                  trace &&
+                  Number.isInteger(trace.line) &&
+                  trace.line > 0 &&
+                  trace.variables &&
+                  typeof trace.variables === "object"
+                )
+            );
+
+            const remaining = Math.max(0, 5000 - traceCountRef.current);
+            const acceptedTraces = validTraces.slice(0, remaining);
+
+            if (acceptedTraces.length > 0) {
+              traceCountRef.current += acceptedTraces.length;
+
+              const latestTrace = acceptedTraces[acceptedTraces.length - 1];
+
+              // Trace snapshots can arrive in large bursts. Mark their UI
+              // updates as non-urgent so editor input and debugger controls
+              // remain responsive while React renders the timeline.
+              startTransition(() => {
+                setSteps(previous =>
+                  [...previous, ...acceptedTraces].slice(-5000)
+                );
+                setDebugLine(latestTrace.line);
+                setDebugVariables(latestTrace.variables);
+              });
+            }
+          }
+
+          if (message.type === "debug-paused") {
+            const pausedTrace = message.value as TraceStep;
 
             if (
-              trace &&
-              Number.isInteger(trace.line) &&
-              trace.line > 0 &&
-              trace.variables &&
-              typeof trace.variables === "object"
+              pausedTrace &&
+              Number.isInteger(pausedTrace.line) &&
+              pausedTrace.line > 0 &&
+              pausedTrace.variables &&
+              typeof pausedTrace.variables === "object"
             ) {
-              traceCountRef.current += 1;
-
-              if (traceCountRef.current <= 5000) {
-                setSteps(previous =>
-                  [...previous, trace].slice(-5000)
-                );
-
-                setDebugLine(trace.line);
-                setDebugVariables(trace.variables);
-              }
+              setDebugLine(pausedTrace.line);
+              setDebugVariables(pausedTrace.variables);
+              setDebugPaused(true);
+              setStatus(`Paused at line ${pausedTrace.line}`);
             }
           }
 
@@ -520,12 +881,19 @@ function App() {
             completed = true;
             success = message.success === true;
 
+            setInputRequested(false);
+            inputBufferRef.current = null;
+            debugControlBufferRef.current = null;
             setDebugPaused(false);
             flushTerminalOutput();
 
             setStatus(
               success
-                ? "Completed · Pyodide"
+                ? message.workspacePersistenceAvailable === false
+                  ? "Completed · Pyodide · Temporary workspace"
+                  : message.workspaceSaved === false
+                    ? "Completed · Pyodide · Workspace not saved"
+                    : "Completed · Pyodide"
                 : "Error · Pyodide"
             );
 
@@ -533,15 +901,53 @@ function App() {
           }
         };
 
-        worker!.onerror = (event: ErrorEvent) => {
-          finish(new Error(event.message || "Python worker failed."));
+        const recoverWorker = (reason: Error) => {
+          if (pythonWorkerRef.current === worker) {
+            pythonWorkerRef.current = null;
+          }
+          worker!.terminate();
+          finish(reason);
         };
 
-        worker!.postMessage({
-          type: "run",
-          code,
-          debug: debugMode
-        });
+        worker!.onerror = (event: ErrorEvent) => {
+          event.preventDefault();
+          recoverWorker(new Error(event.message || "Python worker failed unexpectedly. The worker will be recreated on the next run."));
+        };
+
+        worker!.onmessageerror = () => {
+          recoverWorker(new Error("Python worker returned an unreadable message. The worker will be recreated on the next run."));
+        };
+
+        const inputBuffer =
+          typeof SharedArrayBuffer !== "undefined" &&
+          window.crossOriginIsolated
+            ? new SharedArrayBuffer(8 + 64 * 1024)
+            : null;
+
+        inputBufferRef.current = inputBuffer;
+
+        try {
+          worker!.postMessage({
+            type: "run",
+            code,
+            entryFile: activeFilePath,
+            projectFiles: projectFiles.map((file) => ({
+              path: file.path,
+              content: file.path === activeFilePath ? code : file.content
+            })),
+            debug: debugMode,
+            inputBuffer,
+            debugBuffer: debugControlBuffer,
+            breakpoints,
+            pauseOnExceptions
+          });
+        } catch (error) {
+          recoverWorker(
+            error instanceof Error
+              ? error
+              : new Error("Could not send the program to the Python worker.")
+          );
+        }
       });
 
     } catch (error) {
@@ -558,6 +964,9 @@ function App() {
 
       if (runId === runGenerationRef.current) {
         pythonSessionRef.current = null;
+        inputBufferRef.current = null;
+        debugControlBufferRef.current = null;
+        setInputRequested(false);
         runLockRef.current = false;
         setRunning(false);
 
@@ -573,6 +982,8 @@ function App() {
 
     setIsPlaying(false);
     setCode(starterCode);
+    setActiveFilePath("main.py");
+    updateProjectFiles([{ path: "main.py", content: starterCode }]);
     clearTerminalOutput();
     setOutput("Your program output will appear here.");
     setSteps([]);
@@ -767,118 +1178,47 @@ function App() {
             <div className="panel-header">
               <div className="panel-title">
                 <FileCode size={17} />
-                <span>main.py</span>
+                <span>{activeFilePath}</span>
               </div>
               <span className="language-tag">PYTHON</span>
             </div>
 
-           
+            <ProjectWorkspace
+              files={projectFiles}
+              activePath={activeFilePath}
+              onSelect={selectProjectFile}
+              onCreate={createProjectFile}
+              onRename={renameProjectFile}
+              onDelete={deleteProjectFile}
+              onImport={importProjectFiles}
+            >
 <div className="editor-body">
-  <div className="line-numbers" ref={lineNumbersRef}>
-    {codeLines.map((_, index) => (
-      <div
-        key={index}
-        className={
-          activeStep?.line === index + 1 || debugLine === index + 1
-            ? "active-line-number"
-            : ""
-        }
-        onClick={() => setBreakpoints(previous =>
-          previous.includes(index + 1)
-            ? previous.filter(line => line !== index + 1)
-            : [...previous, index + 1].sort((a, b) => a - b)
-        )}
-        title={breakpoints.includes(index + 1)
-          ? "Remove breakpoint"
-          : "Add breakpoint"}
-        style={{
-          cursor: "pointer",
-          color: breakpoints.includes(index + 1) ? "#ff6262" : undefined,
-          fontWeight: breakpoints.includes(index + 1) ? 800 : undefined
-        }}
-      >
-        {breakpoints.includes(index + 1) ? "â— " : ""}{index + 1}
-      </div>
-    ))}
-  </div>
-
   <div className="code-editor-wrapper">
-    <DeferredCodeHighlight code={code} activeLine={debugLine ?? activeStep?.line} highlightRef={highlightLayerRef} />
-
-    <textarea
-      className="code-editor"
-      onScroll={(event) => {
-        const editor = event.currentTarget;
-
-        if (lineNumbersRef.current) {
-          lineNumbersRef.current.style.transform =
-            `translateY(${-editor.scrollTop}px)`;
-        }
-
-        if (highlightLayerRef.current) {
-          highlightLayerRef.current.style.transform =
-            `translate(${-editor.scrollLeft}px, ${-editor.scrollTop}px)`;
-        }
-      }}
+    <PythonCodeEditor
       value={code}
-      onChange={(event) => setCode(event.target.value)}
-      onKeyDown={(event) => {
-        const textarea = event.currentTarget;
-        const start = textarea.selectionStart;
-        const end = textarea.selectionEnd;
-
-        if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
-          event.preventDefault();
-          try {
-            window.localStorage.setItem("codevisual.python-studio.code.v1", code);
-            setSaveStatus("Saved");
-          } catch {
-            setSaveStatus("Not saved");
-          }
-          return;
-        }
-
-        if (event.key === "Tab") {
-          event.preventDefault();
-          const updated = code.slice(0, start) + "    " + code.slice(end);
-          setCode(updated);
-          requestAnimationFrame(() => {
-            textarea.setSelectionRange(start + 4, start + 4);
-          });
-          return;
-        }
-
-        if (event.key === "Enter") {
-          event.preventDefault();
-
-          const beforeCursor = code.slice(0, start);
-          const currentLine = beforeCursor.split("\n").pop() || "";
-          const indentation = currentLine.match(/^\s*/)?.[0] || "";
-          const extraIndent = currentLine.trimEnd().endsWith(":") ? "    " : "";
-          const insertion = "\n" + indentation + extraIndent;
-          const updated = code.slice(0, start) + insertion + code.slice(end);
-          const newCursor = start + insertion.length;
-
-          setCode(updated);
-          requestAnimationFrame(() => {
-            textarea.setSelectionRange(newCursor, newCursor);
-          });
-        }
+      onChange={handleCodeChange}
+      onSave={saveProjectNow}
+      breakpoints={breakpoints}
+      onToggleBreakpoint={(line) => {
+        setBreakpoints((previous) =>
+          previous.includes(line)
+            ? previous.filter((item) => item !== line)
+            : [...previous, line].sort((a, b) => a - b)
+        );
       }}
-      spellCheck={false}
-      aria-label="Python code editor"
+      activeLine={debugLine ?? activeStep?.line ?? null}
     />
   </div>
 </div>
 
-
-            <div className="editor-footer">
+<div className="editor-footer">
               <span className="studio-save-status" role="status" aria-live="polite">
                 {saveStatus}
               </span>
               <span>Python 3</span>
               <span>{codeLines.length} lines</span>
             </div>
+            </ProjectWorkspace>
           </div>
 
           <div
@@ -1062,10 +1402,176 @@ function App() {
                   <span className="memory-dot" />
                   <p>
                     Each box represents a variable in the current execution
-                    snapshot. Move between steps to see its value change.
+                    snapshot, not a physical RAM address. Move between steps to
+                    see its value change.
                   </p>
                 </div>
               </div>
+
+                  {/* CODEVISUAL_STAGE9_ADVANCED_VISUALIZER */}
+                  <div className="cv9-inspector-grid">
+                    <section className="cv9-context-panel" aria-label="Execution context">
+                      <div className="cv9-panel-heading">
+                        <div>
+                          <strong>Execution Context</strong>
+                          <p>Function activity and Python call stack</p>
+                        </div>
+                        <span className={`cv9-event-badge cv9-event-${activeStep.kind || "line"}`}>
+                          {(activeStep.kind || "line").toUpperCase()}
+                        </span>
+                      </div>
+
+                      <div className="cv9-context-stats">
+                        <span>Function <strong>{activeStep.function || "<module>"}</strong></span>
+                        <span>Stack depth <strong>{activeStep.stackDepth ?? activeStep.callStack?.length ?? 1}</strong></span>
+                        {typeof activeStep.lineVisit === "number" && (
+                          <span>Line visits <strong>{activeStep.lineVisit}</strong></span>
+                        )}
+                      </div>
+
+                      {typeof activeStep.lineVisit === "number" && activeStep.lineVisit > 1 && (
+                        <p className="cv9-repeat-note">
+                          This source line has been reached {activeStep.lineVisit} times in this function during the current run.
+                          Repeated visits can reveal loop activity; this is a line-visit count, not a guaranteed loop-iteration count.
+                        </p>
+                      )}
+
+                      {activeStep.kind === "return" && activeStep.returnValue !== undefined && (
+                        <div className="cv9-return-value">
+                          <span>RETURN VALUE</span>
+                          <code>{activeStep.returnValue}</code>
+                        </div>
+                      )}
+
+                      {activeStep.kind === "exception" && (
+                        <div className="cv9-exception-value">
+                          <strong>{activeStep.exceptionType || "Exception"}</strong>
+                          <span>{activeStep.exceptionMessage || "No exception message was captured."}</span>
+                        </div>
+                      )}
+
+                      <div className="cv9-stack-heading">CALL STACK</div>
+                      {activeStep.callStack && activeStep.callStack.length > 0 ? (
+                        <ol className="cv9-call-stack">
+                          {activeStep.callStack.map((frame, index) => (
+                            <li
+                              key={`${frame.function}-${frame.line}-${index}`}
+                              className={index === (activeStep.callStack?.length ?? 0) - 1 ? "cv9-stack-current" : ""}
+                            >
+                              <span className="cv9-stack-index">{index + 1}</span>
+                              <span className="cv9-stack-function">{frame.function}</span>
+                              <span className="cv9-stack-line">line {frame.line}</span>
+                            </li>
+                          ))}
+                        </ol>
+                      ) : (
+                        <p className="cv9-empty-note">Call-stack details are not available for this trace event.</p>
+                      )}
+                      <p className="cv9-footnote">
+                        These are Python frames from your program, not operating-system threads or physical memory locations.
+                      </p>
+                    </section>
+
+                    <section className="cv9-structure-panel" aria-label="Structured data explorer">
+                      <div className="cv9-panel-heading">
+                        <div>
+                          <strong>Data Structure Explorer</strong>
+                          <p>Bounded previews of lists, tuples, sets, dictionaries and object fields</p>
+                        </div>
+                        <span className="cv9-structure-count">
+                          {Object.keys(activeStep.variableDetails || {}).length} tracked
+                        </span>
+                      </div>
+
+                      {Object.entries(activeStep.variableDetails || {}).length > 0 ? (
+                        <div className="cv9-structure-list">
+                          {Object.entries(activeStep.variableDetails || {}).map(([name, detail]) => (
+                            <div className="cv9-structure-card" key={name}>
+                              <div className="cv9-structure-variable">
+                                <strong>{name}</strong>
+                                <span>{detail.type}</span>
+                              </div>
+                              <StructuredValueView value={detail} />
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="cv9-empty-note">
+                          No structured values were captured for this event. Primitive values remain available in the Variables panel.
+                        </p>
+                      )}
+                      <p className="cv9-footnote">
+                        Object IDs show shared references within this snapshot. They are logical identifiers, not real RAM addresses.
+                        Large or deeply nested values are intentionally shortened to keep tracing responsive.
+                      </p>
+                    </section>
+                  </div>
+
+                  <div className="cv9-trace-tools" aria-label="Trace search and filters">
+                    <div className="cv9-trace-tools-heading">
+                      <div>
+                        <strong>Find an execution event</strong>
+                        <p>Search source lines, functions, variable names and captured values</p>
+                      </div>
+                      <span>{filteredTraceIndices.length} match{filteredTraceIndices.length === 1 ? "" : "es"}</span>
+                    </div>
+                    <div className="cv9-trace-filter-row">
+                      <input
+                        type="search"
+                        value={traceSearch}
+                        onChange={event => setTraceSearch(event.target.value)}
+                        placeholder="Search line, function, variable or value..."
+                        aria-label="Search execution trace"
+                      />
+                      <select
+                        value={traceEventFilter}
+                        onChange={event => setTraceEventFilter(event.target.value as typeof traceEventFilter)}
+                        aria-label="Filter execution event type"
+                      >
+                        <option value="all">All events</option>
+                        <option value="line">Line</option>
+                        <option value="call">Function calls</option>
+                        <option value="return">Function returns</option>
+                        <option value="exception">Exceptions</option>
+                      </select>
+                    </div>
+                    <div className="cv9-match-navigation">
+                      <button
+                        type="button"
+                        disabled={filteredTraceIndices.length === 0}
+                        onClick={() => {
+                          const position = filteredTraceIndices.indexOf(currentStep);
+                          const target = position === -1
+                            ? filteredTraceIndices.length - 1
+                            : (position - 1 + filteredTraceIndices.length) % filteredTraceIndices.length;
+                          setIsPlaying(false);
+                          setCurrentStep(filteredTraceIndices[target]);
+                        }}
+                      >
+                        Previous match
+                      </button>
+                      <button
+                        type="button"
+                        disabled={filteredTraceIndices.length === 0}
+                        onClick={() => {
+                          const position = filteredTraceIndices.indexOf(currentStep);
+                          const target = position === -1
+                            ? 0
+                            : (position + 1) % filteredTraceIndices.length;
+                          setIsPlaying(false);
+                          setCurrentStep(filteredTraceIndices[target]);
+                        }}
+                      >
+                        Next match
+                      </button>
+                      <span>
+                        {currentTraceMatchPosition >= 0
+                          ? `Match ${currentTraceMatchPosition + 1} of ${filteredTraceIndices.length}`
+                          : "Current step is outside the filtered results"}
+                      </span>
+                    </div>
+                  </div>
+                  {/* END CODEVISUAL_STAGE9_ADVANCED_VISUALIZER */}
 
                   <div className="cv51-timeline">
                     <div className="cv51-timeline-heading">
@@ -1226,6 +1732,11 @@ function App() {
                   ))}
                 </div>
 
+                <label style={{ display: "flex", alignItems: "center", gap: 7, marginBottom: 9, fontSize: 12, cursor: "pointer" }}>
+                  <input type="checkbox" checked={pauseOnExceptions} disabled={running} onChange={(event) => setPauseOnExceptions(event.target.checked)} />
+                  Pause on Python exceptions <span style={{ opacity: 0.65 }}>(next debug run)</span>
+                </label>
+
                 <div style={{ fontSize: 12, opacity: 0.8, marginBottom: 7 }}>
                   Breakpoints: {breakpoints.length
                     ? breakpoints.join(", ")
@@ -1274,7 +1785,7 @@ function App() {
               </div>
               <pre>{output}</pre>
 
-              {running && (
+              {running && inputRequested && (
                 <form className="cv-python-input" onSubmit={(event) => {
                   event.preventDefault();
                   void sendPythonInput();
@@ -1331,7 +1842,7 @@ function App() {
                 fontWeight: 700
               }}
             >
-              â—‰ Debug
+              Debug
             </button>
             <button type="button" className="studio-visualizer-launch" onClick={() => setStudioView("visualizer")}>
               <Eye size={16} /> Live Visualizer

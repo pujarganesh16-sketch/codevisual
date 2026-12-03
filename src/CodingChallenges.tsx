@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { loadPythonRuntime } from "./pythonRuntime";import {
+import { runPythonTask } from "./pythonRuntime";
+import {
   Code2,
   Play,
   Lightbulb,
@@ -172,15 +173,6 @@ function loadProgress(): SavedProgress {
   return { solved: [], xp: 0 };
 }
 
-let pyodidePromise: ReturnType<typeof loadPythonRuntime> | null = null;
-
-function getPythonRuntime() {
-  if (!pyodidePromise) {
-    pyodidePromise = loadPythonRuntime();
-  }
-  return pyodidePromise;
-}
-
 export default function CodingChallenges() {
   const [progress, setProgress] = useState<SavedProgress>(loadProgress);
   const [selectedId, setSelectedId] = useState(CHALLENGES[0].id);
@@ -220,9 +212,6 @@ export default function CodingChallenges() {
     setRuntimeError("");
 
     try {
-      const pyodide = await getPythonRuntime();
-      setRuntimeReady(true);
-
       const testLines = challenge.tests.map(
         (test, index) =>
           `try:\n    assert ${test}\n    print("TEST ${index + 1}: PASS")\nexcept Exception as error:\n    print("TEST ${index + 1}: FAIL - " + str(error))`
@@ -235,8 +224,11 @@ print("\\n--- TEST RESULTS ---")
 ${testLines.join("\n")}
 `;
 
-      const result = await pyodide.runPythonAsync(program);
-      const resultText = String(result ?? "");
+      const resultText = await runPythonTask(program, {
+        onStatus: (value) => {
+          if (value === "Executing Python...") setRuntimeReady(true);
+        }
+      });
       const passed = (resultText.match(/TEST \d+: PASS/g) || []).length;
       const failed = challenge.tests.length - passed;
 

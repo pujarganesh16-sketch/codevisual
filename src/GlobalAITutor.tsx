@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from "react";
 import { Bot, X, Minus, Maximize2, Minimize2, Send, Sparkles, BookOpen, RotateCcw } from "lucide-react";
-import AITutor, { getLocalTutorReply } from "./AITutor";
+
+const AITutor = lazy(() => import("./AITutor"));
 
 type Message = { id: number; role: "assistant" | "user"; text: string };
 type Props = { code: string; output: string; status: string; activePage: string };
@@ -28,6 +29,7 @@ export default function GlobalAITutor({ code, output, status, activePage }: Prop
   const idRef = useRef(2);
   const listRef = useRef<HTMLDivElement | null>(null);
   const replyTimerRef = useRef<number | null>(null);
+  const replyGenerationRef = useRef(0);
 
   useEffect(() => {
     const openAssistant = () => { setOpen(true); setFullTutor(false); };
@@ -49,6 +51,7 @@ export default function GlobalAITutor({ code, output, status, activePage }: Prop
   }, [messages, sending, fullTutor]);
 
   useEffect(() => () => {
+    replyGenerationRef.current += 1;
     if (replyTimerRef.current !== null) window.clearTimeout(replyTimerRef.current);
   }, []);
 
@@ -68,15 +71,35 @@ export default function GlobalAITutor({ code, output, status, activePage }: Prop
     const tutorStatus = activePage === "studio" ? status : "Not running in this workspace";
     const page = pageLabels[activePage] || "CODEVISUAL";
 
+    const replyGeneration = ++replyGenerationRef.current;
     replyTimerRef.current = window.setTimeout(() => {
-      const answer = getLocalTutorReply(tutorCode, question, tutorOutput, tutorStatus, page);
-      setMessages((current) => [...current, { id: idRef.current++, role: "assistant", text: answer }]);
-      setSending(false);
-      replyTimerRef.current = null;
+      // Keep the tutor's rule engine out of the initial application bundle.
+      // It is downloaded once, only when a user sends the first question.
+      void import("./AITutorLogic")
+        .then(({ getLocalTutorReply }) => {
+          if (replyGeneration !== replyGenerationRef.current) return;
+          const answer = getLocalTutorReply(tutorCode, question, tutorOutput, tutorStatus, page);
+          setMessages((current) => [...current, { id: idRef.current++, role: "assistant", text: answer }]);
+        })
+        .catch(() => {
+          if (replyGeneration !== replyGenerationRef.current) return;
+          setMessages((current) => [...current, {
+            id: idRef.current++,
+            role: "assistant",
+            text: "The local tutor could not load. Please try again."
+          }]);
+        })
+        .finally(() => {
+          if (replyGeneration === replyGenerationRef.current) {
+            setSending(false);
+            replyTimerRef.current = null;
+          }
+        });
     }, 90);
   }
 
   function clearChat() {
+    replyGenerationRef.current += 1;
     if (replyTimerRef.current !== null) window.clearTimeout(replyTimerRef.current);
     replyTimerRef.current = null;
     setSending(false);
@@ -103,7 +126,11 @@ export default function GlobalAITutor({ code, output, status, activePage }: Prop
           <button type="button" className={fullTutor ? "active" : ""} onClick={() => setFullTutor(true)}><BookOpen size={14} /> Tutor tools</button>
           {!fullTutor && <button type="button" className="cv-global-ai-clear" onClick={clearChat} title="Clear conversation"><RotateCcw size={13} /></button>}
         </div>
-        {fullTutor ? <div className="cv-global-ai-full-tutor"><AITutor code={code} /></div> : <>
+        {fullTutor ? <div className="cv-global-ai-full-tutor">
+          <Suspense fallback={<div className="workspace-loading" role="status">Loading tutor tools...</div>}>
+            <AITutor code={code} />
+          </Suspense>
+        </div> : <>
           <div className="cv-global-ai-context">
             <span className="cv-global-ai-context-dot" />
             <span>{activePage === "studio" ? "Current Python code and latest execution details are available" : `Current workspace: ${pageLabels[activePage] || "CODEVISUAL"}`}</span>

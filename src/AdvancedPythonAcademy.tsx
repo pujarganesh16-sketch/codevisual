@@ -1,12 +1,14 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import {
   BookOpen, CheckCircle2, ChevronRight, Code2, GraduationCap,
   Lightbulb, Play, RotateCcw, Trophy, Flame, Clock3, Zap,
   Terminal, LayoutDashboard, Brain, ListChecks
 } from "lucide-react";
-import { loadPythonRuntime } from "./pythonRuntime";
-import LearningCenter from "./LearningCenter";
-import CodingChallenges from "./CodingChallenges";
+import { runPythonTask } from "./pythonRuntime";
+// Keep the lesson dashboard lightweight; load embedded quiz/challenge tools
+// only when the learner opens those tabs.
+const LearningCenter = lazy(() => import("./LearningCenter"));
+const CodingChallenges = lazy(() => import("./CodingChallenges"));
 
 type Lesson = {
   id: string;
@@ -217,8 +219,6 @@ function loadProgress(): Progress {
   }
 }
 
-let academyRuntime: Awaited<ReturnType<typeof loadPythonRuntime>> | null = null;
-
 type Tab = "dashboard" | "curriculum" | "quiz" | "challenges";
 
 export default function AdvancedPythonAcademy() {
@@ -261,19 +261,9 @@ export default function AdvancedPythonAcademy() {
     const chunks: string[] = [];
 
     try {
-      if (!academyRuntime) {
-        academyRuntime = await loadPythonRuntime();
-      }
-
-      academyRuntime.setStdout({
-        batched: (value: string) => chunks.push(value)
+      const resultText = await runPythonTask(code, {
+        onOutput: (value) => chunks.push(value)
       });
-      academyRuntime.setStderr({
-        batched: (value: string) => chunks.push(value)
-      });
-
-      const result = await academyRuntime.runPythonAsync(code);
-      const resultText = result === undefined || result === null ? "" : String(result);
       const combined = chunks.join("") + (resultText ? resultText + "\n" : "");
 
       setOutput(combined || "Code executed successfully. No output was produced.");
@@ -467,8 +457,16 @@ export default function AdvancedPythonAcademy() {
         </div>
       )}
 
-      {tab === "quiz" && <div className="academy-v2-embedded"><LearningCenter /></div>}
-      {tab === "challenges" && <div className="academy-v2-embedded"><CodingChallenges /></div>}
+      {tab === "quiz" && (
+        <Suspense fallback={<div className="workspace-loading" role="status">Loading quiz workspace...</div>}>
+          <div className="academy-v2-embedded"><LearningCenter /></div>
+        </Suspense>
+      )}
+      {tab === "challenges" && (
+        <Suspense fallback={<div className="workspace-loading" role="status">Loading coding challenges...</div>}>
+          <div className="academy-v2-embedded"><CodingChallenges /></div>
+        </Suspense>
+      )}
     </section>
   );
 }

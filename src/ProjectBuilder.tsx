@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { loadPythonRuntime } from "./pythonRuntime";import {
+import { runPythonTask } from "./pythonRuntime";
+import {
   FolderCode,
   Play,
   Lightbulb,
@@ -208,15 +209,6 @@ function loadProgress(): SavedProgress {
   return { completed: [], xp: 0 };
 }
 
-let runtimePromise: ReturnType<typeof loadPythonRuntime> | null = null;
-
-async function getRuntime() {
-  if (!runtimePromise) {
-    runtimePromise = loadPythonRuntime();
-  }
-  return runtimePromise;
-}
-
 export default function ProjectBuilder() {
   const [selectedId, setSelectedId] = useState("calculator");
   const [filter, setFilter] = useState("All");
@@ -261,8 +253,6 @@ export default function ProjectBuilder() {
     setOutput("Loading Python runtime...");
 
     try {
-      const pyodide = await getRuntime();
-
       const userCode = code
         .split("\n")
         .map(line => "    " + line)
@@ -298,8 +288,7 @@ _cv_output.getvalue()
 
       setOutput("Running your project tests...");
 
-      const result = await pyodide.runPythonAsync(program);
-      const resultText = String(result ?? "");
+      const resultText = await runPythonTask(program);
 
       setOutput(resultText || "Execution completed.");
 

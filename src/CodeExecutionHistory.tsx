@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useDeferredValue, useMemo, useState } from "react";
+import { runPythonTask } from "./pythonRuntime";
 import {
   History,
   Play,
@@ -75,24 +76,13 @@ export default function CodeExecutionHistory() {
     let success: boolean;
 
     try {
-      const { loadPyodide } = await import("pyodide");
-      const pyodide = await loadPyodide({ indexURL: `${import.meta.env.BASE_URL}pyodide/` });
-
-      pyodide.setStdout({
-        batched: (text: string) => {
-          resultText += text + "\n";
+      const result = await runPythonTask(code, {
+        onOutput: (text) => {
+          resultText += text;
         }
       });
 
-      const result = await pyodide.runPythonAsync(code);
-
-      if (
-        result !== undefined &&
-        result !== null &&
-        String(result) !== "None"
-      ) {
-        resultText += String(result) + "\n";
-      }
+      if (result) resultText += result + "\n";
 
       if (!resultText.trim()) {
         resultText = "Program completed successfully with no printed output.";
@@ -141,16 +131,26 @@ export default function CodeExecutionHistory() {
     setStatus("Ready");
   };
 
-  const filteredHistory = history.filter(item =>
-    item.code.toLowerCase().includes(search.toLowerCase()) ||
-    item.output.toLowerCase().includes(search.toLowerCase())
-  );
+  const deferredSearch = useDeferredValue(search);
+  const normalizedSearch = deferredSearch.trim().toLowerCase();
+  const filteredHistory = useMemo(() => {
+    if (!normalizedSearch) return history;
+    return history.filter(item =>
+      item.code.toLowerCase().includes(normalizedSearch) ||
+      item.output.toLowerCase().includes(normalizedSearch)
+    );
+  }, [history, normalizedSearch]);
 
-  const successfulRuns = history.filter(item => item.success).length;
-  const failedRuns = history.length - successfulRuns;
-  const successRate = history.length
-    ? Math.round((successfulRuns / history.length) * 100)
-    : 0;
+  const { successfulRuns, failedRuns, successRate } = useMemo(() => {
+    const successful = history.filter(item => item.success).length;
+    return {
+      successfulRuns: successful,
+      failedRuns: history.length - successful,
+      successRate: history.length
+        ? Math.round((successful / history.length) * 100)
+        : 0
+    };
+  }, [history]);
 
   return (
     <section className="cv-history">

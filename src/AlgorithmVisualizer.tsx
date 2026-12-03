@@ -135,6 +135,7 @@ export default function AlgorithmVisualizer() {
   const current = steps[index];
   const info = descriptions[kind];
   const values = current?.values ?? [8, 3, 6, 1, 9, 2, 5];
+  const maxValue = Math.max(1, ...values.map(Math.abs));
 
   function start() {
     const parsed = input.split(",").map(v => Number(v.trim()));
@@ -209,13 +210,12 @@ export default function AlgorithmVisualizer() {
 
           <div className="cv49-bars">
             {values.map((value, i) => {
-              const max = Math.max(1, ...values.map(Math.abs));
               return (
                 <div className="cv49-bar-column" key={i}>
                   <strong>{value}</strong>
                   <div
                     className={`cv49-bar ${current?.active.includes(i) ? "active" : ""} ${current?.sorted.includes(i) ? "sorted" : ""}`}
-                    style={{ height: `${Math.max(12, Math.abs(value) / max * 155)}px` }}
+                    style={{ height: `${Math.max(12, Math.abs(value) / maxValue * 155)}px` }}
                   />
                   <small>{i}</small>
                 </div>

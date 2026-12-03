@@ -11,6 +11,8 @@ export default function AlgorithmPlayground() {
   const [index, setIndex] = useState(0);
   const [error, setError] = useState("");
   const current = steps[index];
+  const displayValues = current?.values ?? input.split(",").map(Number).filter(Number.isFinite);
+  const displayMax = Math.max(1, ...displayValues.map(Math.abs));
 
   function resetPlayground() {
     setInput("8, 3, 6, 1, 9, 4");
@@ -150,10 +152,10 @@ export default function AlgorithmPlayground() {
           </div>
 
           <div className="cv49-bars">
-            {(current?.values ?? input.split(",").map(Number).filter(Number.isFinite)).map((value, i, arr) => (
+            {displayValues.map((value, i) => (
               <div className="cv49-bar-column" key={i}>
                 <strong>{value}</strong>
-                <div className={`cv49-bar ${current?.active.includes(i) ? "active" : ""}`} style={{ height: `${Math.max(12, Math.abs(value) / Math.max(1, ...arr.map(Math.abs)) * 155)}px` }} />
+                <div className={`cv49-bar ${current?.active.includes(i) ? "active" : ""}`} style={{ height: `${Math.max(12, Math.abs(value) / displayMax * 155)}px` }} />
                 <small>{i}</small>
               </div>
             ))}
