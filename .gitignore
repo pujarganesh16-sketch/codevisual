@@ -56,3 +56,15 @@ stage*.ps1
 !.env.example
 .vercel/
 CODEVISUAL-Backups/
+
+# CODEVISUAL local installers and historical development artifacts
+/CODEVISUAL-*.ps1
+/CODEVISUAL-*.txt
+/STAGE*.txt
+/Stage6Patch/
+**/*.before-*
+**/*.bak
+**/*.stage[0-9]*-backup*
+/package*.json.stage*-backup-*
+/vercel.json.before-*
+/vite.config.ts.stage*-backup*
