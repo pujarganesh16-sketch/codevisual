@@ -1,0 +1,24 @@
+import assert from "node:assert/strict";
+import { classifyOwnedTutorIntent, getOwnedIntentModelInfo, predictOwnedTutorIntentWithConfidence } from "../src/ownedTutorClassifier.ts";
+
+const info = getOwnedIntentModelInfo();
+assert.equal(info.architecture, "codevisual-complement-nb-v1");
+assert.ok(info.trainingExamples >= 140);
+assert.ok(info.evaluationExamples >= 30);
+assert.ok(info.evaluationAccuracy >= 0.8, `held-out accuracy too low: ${info.evaluationAccuracy}`);
+assert.equal(classifyOwnedTutorIntent("hello there, CODEVISUAL"), "greeting");
+assert.equal(classifyOwnedTutorIntent("Can you explain how Python for loops repeat work?"), "explain_concept");
+assert.equal(classifyOwnedTutorIntent("My script crashes with an IndexError, please debug it"), "code_help");
+assert.equal(classifyOwnedTutorIntent("Please inspect my implementation and suggest cleanups"), "review_code");
+assert.equal(classifyOwnedTutorIntent("Could you say that in simpler words?"), "follow_up");
+assert.equal(classifyOwnedTutorIntent("Show another example"), "follow_up");
+assert.equal(classifyOwnedTutorIntent("qzxv blorpt frandizzle"), "unknown");
+assert.equal(classifyOwnedTutorIntent("Give me a small challenge to practice lists"), "learning_activity");
+assert.equal(classifyOwnedTutorIntent("Show me a working code snippet for a Python class"), "learning_activity");
+assert.equal(classifyOwnedTutorIntent("What will this program print in the terminal?"), "code_help");
+assert.equal(classifyOwnedTutorIntent("What is the weather forecast tomorrow?"), "unsupported");
+const prediction = predictOwnedTutorIntentWithConfidence("Explain Python for loops");
+assert.ok(prediction.confidence >= 0 && prediction.confidence <= 1);
+assert.equal(prediction.intent, "explain_concept");
+console.log("CODEVISUAL owned intent model tests passed.");
+console.log(`Held-out accuracy: ${(info.evaluationAccuracy * 100).toFixed(1)}% over ${info.evaluationExamples} independent examples.`);

@@ -1,9 +1,9 @@
-﻿import { useState } from "react";
+import { useState } from "react";
 import {
   ArrowUpRight, BookOpen, Bot, BriefcaseBusiness, Braces,
   Bug, ClipboardCheck, Code2, Database, FlaskConical, FolderKanban,
   Globe, GraduationCap, History, Library, MessageCircle, Network,
-  Rocket, Search, Settings, TrendingUp, Trophy, Users, Workflow, X
+  Rocket, Search, Settings, Sigma, TrendingUp, Trophy, Users, Workflow, X
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 
@@ -30,7 +30,9 @@ const workspaces: Workspace[] = [
   { name: "Interview Preparation", description: "Prepare for coding interviews.", category: "Learn", page: "interview", icon: MessageCircle, color: "pink" },
   { name: "AI Tutor", description: "Get guidance while learning code.", category: "Learn", page: "tutor", icon: Bot, color: "cyan" },
   { name: "Algorithm Visualizer", description: "Watch algorithms work step by step.", category: "Visualize", page: "algorithms", icon: Workflow, color: "violet" },
+  { name: "Mathematics Visualizer", description: "Explore interactive mathematics, functions and experiments.", category: "Visualize", page: "mathematics", icon: Sigma, color: "violet" },
   { name: "Data Structures", description: "Explore common data structures.", category: "Visualize", page: "structures", icon: Network, color: "blue" },
+  { name: "Operating Systems Lab", description: "Simulate processes, scheduling, memory, concurrency and kernel services.", category: "Visualize", page: "os", icon: FlaskConical, color: "cyan" },
   { name: "Algorithm Playground", description: "Experiment with algorithm behavior.", category: "Visualize", page: "playground", icon: FlaskConical, color: "orange" },
   { name: "Python Project Builder", description: "Build guided Python projects.", category: "Build", page: "projects", icon: FolderKanban, color: "green" },
   { name: "Portfolio", description: "Showcase your coding projects.", category: "Build", page: "portfolio", icon: BriefcaseBusiness, color: "pink" },

@@ -1,0 +1,453 @@
+
+===== APP IMPORTS AND TYPES =====
+1: import GlobalAITutor from "./GlobalAITutor";
+2: import WorkspaceErrorBoundary from "./WorkspaceErrorBoundary";
+3: 
+4: import { lazy, Suspense, memo, useDeferredValue, useEffect, useMemo, useState, useRef } from "react";
+5: import Prism from "prismjs";
+6: import "prismjs/components/prism-python";
+7: import "prismjs/themes/prism-tomorrow.css";
+8: import {
+9:   ArrowLeft,
+10:   Play,
+11:   RotateCcw,
+12:   Terminal,
+13:   Code2,
+14:   FileCode,
+15:   Sparkles,
+16:   ChevronLeft,
+17:   ChevronRight,
+18:   Eye,
+19:   Menu,
+20:   BookOpen,
+21: } from "lucide-react";
+22: import "./App.css";
+23: 
+24: type TraceStep = {
+25:   line: number;
+26:   variables: Record<string, string>;
+27:   kind?: "line" | "call" | "return" | "exception";
+28:   function?: string;
+29:   changed?: Record<string, { before: string | null; after: string }>;
+30:   returnValue?: string;
+31:   exceptionType?: string;
+32:   exceptionMessage?: string;
+33:   branch?: "condition-true" | "condition-false";
+34: };
+35: 
+36: const starterCode = `# Welcome to CODEVISUAL!
+37: 
+38: name = "Learner"
+39: age = 20
+40: 
+41: print("Hello,", name)
+42: print("Welcome to CODEVISUAL!")
+43: print("Your age is:", age)
+44: 
+45: for i in range(1, 6):
+46:     print("Learning Python:", i)
+47: `;
+48: 
+49: import CommandGlyph from "./CommandGlyph";
+50: import WorkspaceDashboard from "./WorkspaceDashboard";
+51: // CODEVISUAL STAGE 81 LAZY WORKSPACES
+52: const ReleaseCenter = lazy(() => import("./ReleaseCenter"));
+53: const PersonalizationSettings = lazy(() => import("./PersonalizationSettings"));
+54: const AccountProgress = lazy(() => import("./AccountProgress"));
+55: const WebDevelopmentAcademy = lazy(() => import("./WebDevelopmentAcademy"));
+56: const DatabaseStudio = lazy(() => import("./DatabaseStudio"));
+57: const AlgorithmPlayground = lazy(() => import("./AlgorithmPlayground"));
+58: const DebuggingCenter = lazy(() => import("./DebuggingCenter"));
+59: const CodeExecutionHistory = lazy(() => import("./CodeExecutionHistory"));
+60: const CodeReviewCenter = lazy(() => import("./CodeReviewCenter"));
+61: const AdvancedPythonAcademy = lazy(() => import("./AdvancedPythonAcademy"));
+62: const InterviewPrep = lazy(() => import("./InterviewPrep"));
+63: const Portfolio = lazy(() => import("./Portfolio"));
+64: const ProjectBuilder = lazy(() => import("./ProjectBuilder"));
+65: const CourseManagement = lazy(() => import("./CourseManagement"));
+66: const StudentDashboard = lazy(() => import("./StudentDashboard"));
+67: const DataStructureVisualizer = lazy(() => import("./DataStructureVisualizer"));
+68: const AlgorithmVisualizer = lazy(() => import("./AlgorithmVisualizer"));
+69: 
+70: 
+71: const DeferredCodeHighlight = memo(function DeferredCodeHighlight({
+72:   code,
+73:   activeLine,
+74:   highlightRef,
+75: }: {
+76:   code: string;
+77:   activeLine: number | undefined;
+78:   highlightRef: { current: HTMLPreElement | null };
+79: }) {
+80:   const deferredCode = useDeferredValue(code);
+81: 
+82:   const highlightedLines = useMemo(
+83:     () =>
+84:       deferredCode.split("\n").map((line) =>
+85:         Prism.highlight(
+86:           line || " ",
+87:           Prism.languages.python,
+88:           "python"
+89:         )
+90:       ),
+91:     [deferredCode]
+92:   );
+93: 
+94:   return (
+95:     <pre ref={highlightRef} className="code-highlight" aria-hidden="true">
+96:       {highlightedLines.map((html, index) => (
+97:         <div
+98:           key={index}
+99:           className={
+100:             activeLine === index + 1
+
+===== APP STATE AND RUN START =====
+250: 
+251:   function getStepExplanation(step: TraceStep, line: string): string {
+252:     const kind = step.kind || "line";
+253:     const functionName = step.function || "<module>";
+254:     const changes = Object.entries(step.changed || {});
+255: 
+256:     if (kind === "call") {
+257:       return functionName === "<module>"
+258:         ? "Python has started executing your program."
+259:         : `Function "${functionName}" was called. Python entered the function with its arguments and local variables.`;
+260:     }
+261: 
+262:     if (kind === "return") {
+263:       return functionName === "<module>"
+264:         ? "Python has finished executing the main program."
+265:         : `Function "${functionName}" returned ${step.returnValue ?? "a value"} to the calling code.`;
+266:     }
+267: 
+268:     if (kind === "exception") {
+269:       return `Python raised ${step.exceptionType || "an exception"}: ${step.exceptionMessage || "No additional message"}. Inspect the line and traceback to understand the failure.`;
+270:     }
+271: 
+272:     if (step.branch === "condition-true") {
+273:       return "The previous condition evaluated as True. Python entered its indented block.";
+274:     }
+275: 
+276:     if (step.branch === "condition-false") {
+277:       return "The previous condition evaluated as False. Python skipped its indented block.";
+278:     }
+279: 
+280:     if (/^\s*#/.test(line)) {
+281:       return "This is a comment. Python ignores comments when executing your program.";
+282:     }
+283: 
+284:     if (/^\s*(if|elif|while)\b/.test(line)) {
+285:       return "Python is evaluating this condition. The next executed line helps reveal which path was taken.";
+286:     }
+287: 
+288:     if (/^\s*else\s*:/.test(line)) {
+289:       return "Python reached an alternative branch. This block runs when the preceding conditions were not satisfied.";
+290:     }
+291: 
+292:     if (/^\s*for\b/.test(line)) {
+293:       return "Python is processing a for-loop. It takes the next item from the iterable and executes the loop body.";
+294:     }
+295: 
+296:     if (/^\s*def\b/.test(line)) {
+297:       return "Python is defining a function. Its body runs when the function is called.";
+298:     }
+299: 
+300:     if (/^\s*return\b/.test(line)) {
+301:       return "Python is evaluating a return statement and preparing a value for the caller.";
+302:     }
+303: 
+304:     if (/^\s*import\b|^\s*from\b/.test(line)) {
+305:       return "Python is loading a module or selected names for your program.";
+306:     }
+307: 
+308:     if (changes.length > 0) {
+309:       const descriptions = changes.slice(0, 5).map(([name, value]) => {
+310:         if (value.before === null) {
+311:           return `${name} was created with value ${value.after}`;
+312:         }
+313:         return `${name} changed from ${value.before} to ${value.after}`;
+314:       });
+315: 
+316:       return "Actual execution data shows: " + descriptions.join("; ") + ".";
+317:     }
+318: 
+319:     if (/^\s*print\s*\(/.test(line)) {
+320:       return "Python executed a print statement and sent information to the output terminal.";
+321:     }
+322: 
+323:     if (/^\s*[A-Za-z_]\w*\s*\+=/.test(line)) {
+324:       return "Python updated an existing variable using an augmented assignment.";
+325:     }
+326: 
+327:     if (/^\s*[A-Za-z_]\w*\s*=/.test(line)) {
+328:       return "Python executed an assignment. Inspect the variable snapshot to see the stored value.";
+329:     }
+330: 
+331:     if (!line) {
+332:       return "Python is processing an execution step.";
+333:     }
+334: 
+335:     return `Python executed this instruction inside "${functionName}". Inspect the variable snapshots to understand its effect.`;
+336:   }
+337: 
+338:   const stepExplanation = activeStep
+339:     ? getStepExplanation(activeStep, activeLineText)
+340:     : "";
+341:   async function sendPythonInput() {
+342:     const sessionId = pythonSessionRef.current;
+343:     if (!sessionId || !running) return;
+344: 
+345:     try {
+346:       const response = await fetch(`/api/python/input/${sessionId}`, {
+347:         method: "POST",
+348:         headers: { "Content-Type": "application/json" },
+349:         body: JSON.stringify({ input: terminalInput })
+350:       });
+351: 
+352:       const result = await response.json();
+353:       if (!response.ok) throw new Error(result.error || "Input failed.");
+354: 
+355:       queueTerminalOutput(terminalInput + "\n");
+356:       flushTerminalOutput();
+357:       setTerminalInput("");
+358:     } catch (error) {
+359:       queueTerminalOutput("\n[Input error] " + String(error) + "\n");
+360:       flushTerminalOutput();
+361:     }
+362:   }
+363: 
+364:   async function stopPythonExecution() {
+365:     const sessionId = pythonSessionRef.current;
+366:     if (!sessionId) return;
+367: 
+368:     setStatus("Stopping...");
+369:     try {
+370:       await fetch(`/api/python/stop/${sessionId}`, { method: "POST" });
+371:     } catch (error) {
+372:       queueTerminalOutput("\n[Stop error] " + String(error) + "\n");
+373:       flushTerminalOutput();
+374:     }
+375:   }
+376: 
+377:   async function runCode() {
+378:     if (runLockRef.current) return;
+379: 
+380:     runLockRef.current = true;
+381:     const runId = ++runGenerationRef.current;
+382: 
+383:     setIsPlaying(false);
+384:     setRunning(true);
+385:     setTerminalInput("");
+386:     setStatus("Starting CPython...");
+387:     clearTerminalOutput();
+388:     traceCountRef.current = 0;
+389:     setSteps([]);
+390:     setCurrentStep(0);
+391: 
+392:     let completed = false;
+393:     let activeReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+394: 
+395:     try {
+396:       const response = await fetch("/api/python/run", {
+397:         method: "POST",
+398:         headers: { "Content-Type": "application/json" },
+399:         body: JSON.stringify({ code, timeoutMs: 30000 })
+400:       });
+401: 
+402:       const result = await response.json();
+403:       if (!response.ok) throw new Error(result.error || "Python start failed.");
+404: 
+405:       if (runId !== runGenerationRef.current) return;
+406: 
+407:       const sessionId = String(result.sessionId);
+408:       if (!sessionId || sessionId === "undefined") {
+409:         throw new Error("Python server returned no session ID.");
+410:       }
+411: 
+412:       pythonSessionRef.current = sessionId;
+413:       setStatus("Running · CPython");
+414: 
+415:       const stream = await fetch(`/api/python/events/${sessionId}`);
+416:       if (!stream.ok || !stream.body) {
+417:         throw new Error("Python output stream unavailable.");
+418:       }
+419: 
+420:       activeReader = stream.body.getReader();
+421:       const decoder = new TextDecoder();
+422:       let buffer = "";
+423: 
+424:       while (true) {
+425:         const part = await activeReader.read();
+426:         if (part.done) break;
+427:         if (runId !== runGenerationRef.current) break;
+428: 
+429:         buffer += decoder.decode(part.value, { stream: true });
+430:         const messages = buffer.split(/\r?\n\r?\n/);
+
+===== SERVER DEBUG ROUTES =====
+
+  server.cjs:344:  }
+  server.cjs:345:});
+  server.cjs:346:
+> server.cjs:347:app.get("/api/python/events/:id", (req, res) => {
+  server.cjs:348:  const session = sessions.get(req.params.id);
+  server.cjs:349:
+  server.cjs:350:  if (!session) {
+  server.cjs:351:    return res.status(404).json({ error: "Python session not found." });
+  server.cjs:352:  }
+  server.cjs:353:
+  server.cjs:354:  res.setHeader("Content-Type", "text/event-stream");
+  server.cjs:355:  res.setHeader("Cache-Control", "no-cache, no-transform");
+  server.cjs:419:});
+  server.cjs:420:
+  server.cjs:421:
+> server.cjs:422:app.post("/api/python/debug/:id", (req, res) => {
+  server.cjs:423:  const session = sessions.get(req.params.id);
+  server.cjs:424:
+  server.cjs:425:  if (!session || session.finished) {
+  server.cjs:426:    return res.status(409).json({
+  server.cjs:427:      error: "No active Python debug session."
+  server.cjs:428:    });
+  server.cjs:429:  }
+  server.cjs:430:
+  server.cjs:431:  try {
+> server.cjs:432:    const result = engineManager.debug(
+  server.cjs:433:      req.params.id,
+  server.cjs:434:      req.body
+  server.cjs:435:    );
+  server.cjs:436:
+  server.cjs:437:    res.json(result);
+  server.cjs:438:  } catch (error) {
+  server.cjs:439:    res.status(400).json({
+  server.cjs:440:      error: String(error.message || error)
+
+
+
+
+===== MANAGER DEBUG HANDLING =====
+
+  engine\manager.cjs:3:const { EventEmitter } = require("node:events");
+  engine\manager.cjs:4:const fs = require("node:fs/promises");
+  engine\manager.cjs:5:const core = require("./core.cjs");
+> engine\manager.cjs:6:const { createDebugBridge } = require("./debugger.cjs");
+  engine\manager.cjs:7:
+  engine\manager.cjs:8:function createEngineManager(options = {}) {
+  engine\manager.cjs:9:  const sessions = new Map();
+  engine\manager.cjs:10:
+  engine\manager.cjs:11:  const maxSessions = Math.max(
+  engine\manager.cjs:12:    1,
+  engine\manager.cjs:13:    Number(options.maxSessions) || 4
+  engine\manager.cjs:14:  );
+  engine\manager.cjs:15:
+  engine\manager.cjs:16:  const maxEvents = Math.max(
+  engine\manager.cjs:60:    pendingRuns += 1;
+  engine\manager.cjs:61:
+  engine\manager.cjs:62:    let workspace;
+> engine\manager.cjs:63:    let debugBridge = null;
+  engine\manager.cjs:64:
+  engine\manager.cjs:65:    try {
+  engine\manager.cjs:66:      if (settings.debugger === true) {
+> engine\manager.cjs:67:        debugBridge = await createDebugBridge({
+  engine\manager.cjs:68:          breakpoints: settings.breakpoints
+  engine\manager.cjs:69:        });
+  engine\manager.cjs:70:      }
+  engine\manager.cjs:71:
+  engine\manager.cjs:72:      const interpreter = core.detectPython();
+  engine\manager.cjs:73:      workspace = await core.createWorkspace(code);
+  engine\manager.cjs:74:
+  engine\manager.cjs:75:      let executionPath = workspace.sourcePath;
+  engine\manager.cjs:76:
+  engine\manager.cjs:77:      if (typeof settings.tracerCode === "string") {
+  engine\manager.cjs:99:        env: {
+  engine\manager.cjs:100:          ...core.createPythonEnvironment(workspace.sourcePath),
+  engine\manager.cjs:101:          CV_SOURCE_FILE: workspace.sourcePath,
+> engine\manager.cjs:102:          ...(debugBridge ? debugBridge.env : {})
+  engine\manager.cjs:103:        },
+  engine\manager.cjs:104:        timeoutMs: settings.timeoutMs,
+  engine\manager.cjs:105:        maxOutputBytes: settings.maxOutputBytes
+  engine\manager.cjs:106:      });
+  engine\manager.cjs:107:
+  engine\manager.cjs:108:      let resolveDone;
+  engine\manager.cjs:109:
+  engine\manager.cjs:110:      const session = {
+  engine\manager.cjs:111:        id: workspace.id,
+> engine\manager.cjs:112:        debugBridge,
+  engine\manager.cjs:113:        workspace,
+  engine\manager.cjs:114:        process,
+  engine\manager.cjs:115:        events: [],
+  engine\manager.cjs:116:        emitter: new EventEmitter(),
+  engine\manager.cjs:117:        stdout: "",
+  engine\manager.cjs:118:        stderr: "",
+  engine\manager.cjs:119:        traces: [],
+  engine\manager.cjs:120:        finished: false,
+  engine\manager.cjs:121:        exitCode: null,
+  engine\manager.cjs:122:        outputBytes: 0,
+  engine\manager.cjs:187:        record("error", "Input stream: " + error.message);
+  engine\manager.cjs:188:      });
+  engine\manager.cjs:189:
+> engine\manager.cjs:190:      if (debugBridge) {
+> engine\manager.cjs:191:        debugBridge.on("message", value => {
+  engine\manager.cjs:192:          record("debug", value);
+  engine\manager.cjs:193:        });
+  engine\manager.cjs:194:      }
+  engine\manager.cjs:195:
+  engine\manager.cjs:196:      process.events.on("exit", result => {
+> engine\manager.cjs:197:        if (debugBridge) debugBridge.close();
+  engine\manager.cjs:198:
+  engine\manager.cjs:199:        session.finished = true;
+  engine\manager.cjs:200:        session.exitCode = result.exitCode;
+  engine\manager.cjs:201:        session.completedAt = Date.now();
+  engine\manager.cjs:202:
+  engine\manager.cjs:203:        record("exit", result);
+  engine\manager.cjs:204:        resolveDone(result);
+  engine\manager.cjs:205:
+  engine\manager.cjs:206:        session.cleanupTimer = setTimeout(() => {
+  engine\manager.cjs:207:          sessions.delete(session.id);
+  engine\manager.cjs:225:        interpreter: interpreter.version
+  engine\manager.cjs:226:      };
+  engine\manager.cjs:227:    } catch (error) {
+> engine\manager.cjs:228:      if (debugBridge) debugBridge.close();
+  engine\manager.cjs:229:
+  engine\manager.cjs:230:      if (workspace) {
+  engine\manager.cjs:231:        await fs.rm(workspace.directory, {
+  engine\manager.cjs:232:          recursive: true,
+  engine\manager.cjs:233:          force: true
+  engine\manager.cjs:234:        }).catch(() => {});
+  engine\manager.cjs:235:      }
+  engine\manager.cjs:236:
+  engine\manager.cjs:237:      throw error;
+  engine\manager.cjs:238:    } finally {
+  engine\manager.cjs:266:    return { status: "stop-requested" };
+  engine\manager.cjs:267:  }
+  engine\manager.cjs:268:
+> engine\manager.cjs:269:  function debug(id, command) {
+  engine\manager.cjs:270:    const session = get(id);
+  engine\manager.cjs:271:
+> engine\manager.cjs:272:    if (!session || session.finished || !session.debugBridge) {
+  engine\manager.cjs:273:      throw new Error("No active debug session found.");
+  engine\manager.cjs:274:    }
+  engine\manager.cjs:275:
+  engine\manager.cjs:276:    const payload = typeof command === "string"
+  engine\manager.cjs:277:      ? { command }
+  engine\manager.cjs:278:      : command;
+  engine\manager.cjs:279:
+  engine\manager.cjs:280:    const allowed = [
+  engine\manager.cjs:281:      "continue",
+  engine\manager.cjs:282:      "stepInto",
+  engine\manager.cjs:301:      }
+  engine\manager.cjs:302:    }
+  engine\manager.cjs:303:
+> engine\manager.cjs:304:    return session.debugBridge.send(payload);
+  engine\manager.cjs:305:  }
+  engine\manager.cjs:306:
+  engine\manager.cjs:307:  function events(id) {
+  engine\manager.cjs:308:    const session = get(id);
+  engine\manager.cjs:309:
+  engine\manager.cjs:310:    if (!session) {
+  engine\manager.cjs:311:      throw new Error("Python session not found.");
+  engine\manager.cjs:312:    }
+  engine\manager.cjs:313:
+  engine\manager.cjs:314:    return session.events.slice();
+
+
+

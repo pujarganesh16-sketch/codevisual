@@ -50,3 +50,9 @@ stage*.ps1
 !public/pyodide/*.zip
 *.stage*-backup
 *lint*.txt
+
+# CODEVISUAL AI Tutor local secrets and Vercel metadata
+.env*
+!.env.example
+.vercel/
+CODEVISUAL-Backups/

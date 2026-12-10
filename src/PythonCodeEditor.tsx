@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import {
   Compartment,
   EditorState,
@@ -8,6 +8,8 @@ import {
   EditorView,
   keymap,
   lineNumbers,
+  highlightActiveLine,
+  highlightActiveLineGutter,
 } from "@codemirror/view";
 import {
   defaultKeymap,
@@ -128,7 +130,7 @@ function executionLineExtension(
   });
 }
 
-export default function PythonCodeEditor({
+const PythonCodeEditor = memo(function PythonCodeEditor({
   value,
   onChange,
   onSave,
@@ -209,6 +211,8 @@ export default function PythonCodeEditor({
         autocompletion(),
         foldGutter(),
         search(),
+        highlightActiveLine(),
+        highlightActiveLineGutter(),
         editorTheme,
 
         keymap.of([
@@ -325,4 +329,6 @@ export default function PythonCodeEditor({
       aria-label="Python code editor"
     />
   );
-}
+});
+
+export default PythonCodeEditor;

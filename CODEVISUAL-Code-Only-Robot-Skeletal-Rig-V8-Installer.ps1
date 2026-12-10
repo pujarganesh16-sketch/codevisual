@@ -1,0 +1,159 @@
+﻿$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+
+$ProjectRoot = 'C:\Users\pujar\codevisual'
+if (-not (Test-Path -LiteralPath $ProjectRoot -PathType Container)) {
+    throw "CODEVISUAL project folder not found: $ProjectRoot. No files were changed."
+}
+Set-Location -LiteralPath $ProjectRoot
+
+$RobotFile = Join-Path $ProjectRoot 'src\RobotCompanion.tsx'
+$CssFile = Join-Path $ProjectRoot 'src\App.css'
+$TutorFile = Join-Path $ProjectRoot 'src\GlobalAITutor.tsx'
+$AssetFiles = @(
+    'codevisual-tutor-body.webp',
+    'codevisual-tutor-forearm.webp',
+    'codevisual-tutor-hand.webp',
+    'codevisual-tutor-finger-pinky.webp',
+    'codevisual-tutor-finger-ring.webp',
+    'codevisual-tutor-finger-middle.webp',
+    'codevisual-tutor-finger-index.webp',
+    'codevisual-tutor-finger-thumb.webp',
+    'codevisual-tutor-right-hand-rest.webp'
+) | ForEach-Object { Join-Path (Join-Path $ProjectRoot 'public') $_ }
+
+foreach ($File in @($RobotFile, $CssFile, $TutorFile) + $AssetFiles) {
+    if (-not (Test-Path -LiteralPath $File -PathType Leaf)) {
+        throw "Required CODEVISUAL source or robot artwork is missing: $File. No files were changed."
+    }
+}
+foreach ($File in $AssetFiles) {
+    if ((Get-Item -LiteralPath $File).Length -lt 500) {
+        throw "Robot asset is unexpectedly small or incomplete: $File. No files were changed."
+    }
+}
+
+$RobotText = [System.IO.File]::ReadAllText($RobotFile)
+$CssText = [System.IO.File]::ReadAllText($CssFile)
+$TutorText = [System.IO.File]::ReadAllText($TutorFile)
+
+if ($RobotText -notmatch 'export default function RobotCompanion' -or
+    $RobotText -notmatch 'buttonRef' -or
+    $RobotText -notmatch 'onActivate' -or
+    $TutorText -notmatch '<RobotCompanion phase=') {
+    throw 'The existing RobotCompanion/GlobalAITutor contract does not match the expected project source. No files were changed.'
+}
+
+$LegacyMarker = '/* CODEVISUAL AI ROBOT TWO-ARM RIG V7'
+$MarkerCount = [regex]::Matches($CssText, [regex]::Escape($LegacyMarker)).Count
+if ($MarkerCount -ne 1) {
+    throw "Expected exactly one installed V7/V7.2 robot CSS block, found $MarkerCount. No files were changed."
+}
+$MarkerIndex = $CssText.IndexOf($LegacyMarker, [System.StringComparison]::Ordinal)
+$CssPrefix = $CssText.Substring(0, $MarkerIndex)
+$LegacyTail = $CssText.Substring($MarkerIndex)
+$TrimmedLegacyTail = $LegacyTail.TrimEnd()
+if ($TrimmedLegacyTail.Length -eq 0 -or $TrimmedLegacyTail.Substring($TrimmedLegacyTail.Length - 1, 1) -ne '}') {
+    throw 'The existing V7 robot CSS block is not at the end of App.css; refusing to remove unrelated styles. No files were changed.'
+}
+
+$RobotBase64 = @'
+aW1wb3J0IHsgdXNlRWZmZWN0LCB1c2VSZWYsIHR5cGUgUmVmT2JqZWN0IH0gZnJvbSAicmVhY3QiOwoKZXhwb3J0IHR5cGUgUm9ib3RQaGFzZSA9ICJlbnRlcmluZyIgfCAiZ3JlZXRpbmciIHwgImlkbGUiOwoKdHlwZSBSb2JvdENvbXBhbmlvblByb3BzID0gewogIHBoYXNlOiBSb2JvdFBoYXNlOwogIGNoYXRPcGVuOiBib29sZWFuOwogIG9uQWN0aXZhdGU6ICgpID0+IHZvaWQ7CiAgYnV0dG9uUmVmOiBSZWZPYmplY3Q8SFRNTEJ1dHRvbkVsZW1lbnQgfCBudWxsPjsKfTsKCnR5cGUgUm9ib3RQb3NlID0gewogIGVsYm93OiBudW1iZXI7CiAgZm9yZWFybVNjYWxlOiBudW1iZXI7CiAgd3Jpc3RYOiBudW1iZXI7CiAgd3Jpc3RZOiBudW1iZXI7CiAgd3Jpc3RBbmdsZTogbnVtYmVyOwogIGhhbmRTY2FsZTogbnVtYmVyOwogIGZpbmdlcnM6IHJlYWRvbmx5IG51bWJlcltdOwp9OwoKY29uc3QgUkVTVElOR19QT1NFOiBSb2JvdFBvc2UgPSB7CiAgZWxib3c6IC0xNDUsCiAgZm9yZWFybVNjYWxlOiAwLjY1LAogIHdyaXN0WDogMjMuMTMsCiAgd3Jpc3RZOiAzNS43MywKICB3cmlzdEFuZ2xlOiAtMTAsCiAgaGFuZFNjYWxlOiAwLjYsCiAgZmluZ2VyczogWzUsIDQsIDMsIDIsIC00XSwKfTsKCmNvbnN0IEdSRUVUSU5HX1BPU0U6IFJvYm90UG9zZSA9IHsKICBlbGJvdzogMCwKICBmb3JlYXJtU2NhbGU6IDEsCiAgd3Jpc3RYOiAwLAogIHdyaXN0WTogMCwKICB3cmlzdEFuZ2xlOiAwLAogIGhhbmRTY2FsZTogMSwKICBmaW5nZXJzOiBbMCwgMCwgMCwgMCwgMF0sCn07Cgpjb25zdCBDQU5WQVMgPSB7IHdpZHRoOiA1OTAsIGhlaWdodDogNTgwIH0gYXMgY29uc3Q7CmNvbnN0IEVMQk9XID0geyB4OiAxNjAsIHk6IDQ5MCB9IGFzIGNvbnN0Owpjb25zdCBXUklTVCA9IHsgeDogOTQuNCwgeTogMzg3LjQyIH0gYXMgY29uc3Q7Cgpjb25zdCBmaW5nZXJMYXllcnMgPSBbCiAgeyBuYW1lOiAicGlua3kiLCBzcmM6ICIvY29kZXZpc3VhbC10dXRvci1maW5nZXItcGlua3kud2VicCIsIHg6IDU3LjgyLCB5OiAzMzkuODggfSwKICB7IG5hbWU6ICJyaW5nIiwgc3JjOiAiL2NvZGV2aXN1YWwtdHV0b3ItZmluZ2VyLXJpbmcud2VicCIsIHg6IDc3Ljg4LCB5OiAzMzcuMCB9LAogIHsgbmFtZTogIm1pZGRsZSIsIHNyYzogIi9jb2RldmlzdWFsLXR1dG9yLWZpbmdlci1taWRkbGUud2VicCIsIHg6IDEwMC44OSwgeTogMzM3LjAgfSwKICB7IG5hbWU6ICJpbmRleCIsIHNyYzogIi9jb2RldmlzdWFsLXR1dG9yLWZpbmdlci1pbmRleC53ZWJwIiwgeDogMTI2LjI2LCB5OiAzMzguNzIgfSwKICB7IG5hbWU6ICJ0aHVtYiIsIHNyYzogIi9jb2RldmlzdWFsLXR1dG9yLWZpbmdlci10aHVtYi53ZWJwIiwgeDogMTM4LjA2LCB5OiAzNTAuOSB9LApdIGFzIGNvbnN0OwoKY29uc3QgY2xhbXAwMSA9ICh2YWx1ZTogbnVtYmVyKSA9PiBNYXRoLm1pbigxLCBNYXRoLm1heCgwLCB2YWx1ZSkpOwpjb25zdCBlYXNlSW5PdXRDdWJpYyA9ICh2YWx1ZTogbnVtYmVyKSA9PgogIHZhbHVlIDwgMC41ID8gNCAqIHZhbHVlICogdmFsdWUgKiB2YWx1ZSA6IDEgLSBNYXRoLnBvdygtMiAqIHZhbHVlICsgMiwgMykgLyAyOwoKZnVuY3Rpb24gbWl4KGZyb206IG51bWJlciwgdG86IG51bWJlciwgYW1vdW50OiBudW1iZXIpIHsKICByZXR1cm4gZnJvbSArICh0byAtIGZyb20pICogYW1vdW50Owp9CgpleHBvcnQgZGVmYXVsdCBmdW5jdGlvbiBSb2JvdENvbXBhbmlvbih7IHBoYXNlLCBjaGF0T3Blbiwgb25BY3RpdmF0ZSwgYnV0dG9uUmVmIH06IFJvYm90Q29tcGFuaW9uUHJvcHMpIHsKICBjb25zdCBlbGJvd0JvbmVSZWYgPSB1c2VSZWY8U1ZHR0VsZW1lbnQgfCBudWxsPihudWxsKTsKICBjb25zdCBmb3JlYXJtQm9uZVJlZiA9IHVzZVJlZjxTVkdHRWxlbWVudCB8IG51bGw+KG51bGwpOwogIGNvbnN0IHdyaXN0T2Zmc2V0UmVmID0gdXNlUmVmPFNWR0dFbGVtZW50IHwgbnVsbD4obnVsbCk7CiAgY29uc3Qgd3Jpc3RCb25lUmVmID0gdXNlUmVmPFNWR0dFbGVtZW50IHwgbnVsbD4obnVsbCk7CiAgY29uc3QgZmluZ2VyQm9uZVJlZnMgPSB1c2VSZWY8QXJyYXk8U1ZHR0VsZW1lbnQgfCBudWxsPj4oW10pOwogIGNvbnN0IGN1cnJlbnRQb3NlUmVmID0gdXNlUmVmPFJvYm90UG9zZT4oeyAuLi5SRVNUSU5HX1BPU0UsIGZpbmdlcnM6IFsuLi5SRVNUSU5HX1BPU0UuZmluZ2Vyc10gfSk7CiAgY29uc3QgZnJhbWVSZWYgPSB1c2VSZWY8bnVtYmVyIHwgbnVsbD4obnVsbCk7CiAgY29uc3QgZ2VuZXJhdGlvblJlZiA9IHVzZVJlZigwKTsKCiAgdXNlRWZmZWN0KCgpID0+IHsKICAgIGNvbnN0IGdlbmVyYXRpb24gPSArK2dlbmVyYXRpb25SZWYuY3VycmVudDsKICAgIGlmIChmcmFtZVJlZi5jdXJyZW50ICE9PSBudWxsKSB7CiAgICAgIHdpbmRvdy5jYW5jZWxBbmltYXRpb25GcmFtZShmcmFtZVJlZi5jdXJyZW50KTsKICAgICAgZnJhbWVSZWYuY3VycmVudCA9IG51bGw7CiAgICB9CgogICAgY29uc3QgYXBwbHlQb3NlID0gKHBvc2U6IFJvYm90UG9zZSkgPT4gewogICAgICBlbGJvd0JvbmVSZWYuY3VycmVudD8uc2V0QXR0cmlidXRlKAogICAgICAgICJ0cmFuc2Zvcm0iLAogICAgICAgIGByb3RhdGUoJHtwb3NlLmVsYm93LnRvRml4ZWQoMyl9ICR7RUxCT1cueH0gJHtFTEJPVy55fSlgLAogICAgICApOwogICAgICBmb3JlYXJtQm9uZVJlZi5jdXJyZW50Py5zZXRBdHRyaWJ1dGUoCiAgICAgICAgInRyYW5zZm9ybSIsCiAgICAgICAgYHRyYW5zbGF0ZSgke0VMQk9XLnh9ICR7RUxCT1cueX0pIHNjYWxlKCR7cG9zZS5mb3JlYXJtU2NhbGUudG9GaXhlZCg0KX0pIHRyYW5zbGF0ZSgkey1FTEJPVy54fSAkey1FTEJPVy55fSlgLAogICAgICApOwogICAgICB3cmlzdE9mZnNldFJlZi5jdXJyZW50Py5zZXRBdHRyaWJ1dGUoInRyYW5zZm9ybSIsIGB0cmFuc2xhdGUoJHtwb3NlLndyaXN0WC50b0ZpeGVkKDMpfSAke3Bvc2Uud3Jpc3RZLnRvRml4ZWQoMyl9KWApOwogICAgICB3cmlzdEJvbmVSZWYuY3VycmVudD8uc2V0QXR0cmlidXRlKAogICAgICAgICJ0cmFuc2Zvcm0iLAogICAgICAgIGB0cmFuc2xhdGUoJHtXUklTVC54fSAke1dSSVNULnl9KSByb3RhdGUoJHtwb3NlLndyaXN0QW5nbGUudG9GaXhlZCgzKX0pIHNjYWxlKCR7cG9zZS5oYW5kU2NhbGUudG9GaXhlZCg0KX0pIHRyYW5zbGF0ZSgkey1XUklTVC54fSAkey1XUklTVC55fSlgLAogICAgICApOwogICAgICBwb3NlLmZpbmdlcnMuZm9yRWFjaCgoYW5nbGUsIGluZGV4KSA9PiB7CiAgICAgICAgY29uc3QgZmluZ2VyID0gZmluZ2VyTGF5ZXJzW2luZGV4XTsKICAgICAgICBpZiAoIWZpbmdlcikgcmV0dXJuOwogICAgICAgIGZpbmdlckJvbmVSZWZzLmN1cnJlbnRbaW5kZXhdPy5zZXRBdHRyaWJ1dGUoCiAgICAgICAgICAidHJhbnNmb3JtIiwKICAgICAgICAgIGB0cmFuc2xhdGUoJHtmaW5nZXIueH0gJHtmaW5nZXIueX0pIHJvdGF0ZSgke2FuZ2xlLnRvRml4ZWQoMyl9KSB0cmFuc2xhdGUoJHstZmluZ2VyLnh9ICR7LWZpbmdlci55fSlgLAogICAgICAgICk7CiAgICAgIH0pOwogICAgICBjdXJyZW50UG9zZVJlZi5jdXJyZW50ID0gewogICAgICAgIC4uLnBvc2UsCiAgICAgICAgZmluZ2VyczogWy4uLnBvc2UuZmluZ2Vyc10sCiAgICAgIH07CiAgICB9OwoKICAgIGNvbnN0IHJlZHVjZWRNb3Rpb24gPSB3aW5kb3cubWF0Y2hNZWRpYSgiKHByZWZlcnMtcmVkdWNlZC1tb3Rpb246IHJlZHVjZSkiKS5tYXRjaGVzOwogICAgaWYgKHJlZHVjZWRNb3Rpb24pIHsKICAgICAgYXBwbHlQb3NlKFJFU1RJTkdfUE9TRSk7CiAgICAgIHJldHVybiAoKSA9PiB7CiAgICAgICAgZ2VuZXJhdGlvblJlZi5jdXJyZW50ICs9IDE7CiAgICAgICAgaWYgKGZyYW1lUmVmLmN1cnJlbnQgIT09IG51bGwpIHdpbmRvdy5jYW5jZWxBbmltYXRpb25GcmFtZShmcmFtZVJlZi5jdXJyZW50KTsKICAgICAgfTsKICAgIH0KCiAgICBjb25zdCB0YXJnZXQgPSBwaGFzZSA9PT0gImdyZWV0aW5nIiA/IEdSRUVUSU5HX1BPU0UgOiBSRVNUSU5HX1BPU0U7CiAgICBjb25zdCBzdGFydCA9IGN1cnJlbnRQb3NlUmVmLmN1cnJlbnQ7CiAgICBjb25zdCBkdXJhdGlvbiA9IHBoYXNlID09PSAiZ3JlZXRpbmciID8gOTYwIDogOTAwOwogICAgY29uc3Qgc3RhcnRlZEF0ID0gcGVyZm9ybWFuY2Uubm93KCk7CgogICAgY29uc3QgYW5pbWF0ZVRyYW5zaXRpb24gPSAobm93OiBudW1iZXIpID0+IHsKICAgICAgaWYgKGdlbmVyYXRpb24gIT09IGdlbmVyYXRpb25SZWYuY3VycmVudCkgcmV0dXJuOwogICAgICBjb25zdCBwcm9ncmVzcyA9IGNsYW1wMDEoKG5vdyAtIHN0YXJ0ZWRBdCkgLyBkdXJhdGlvbik7CiAgICAgIGNvbnN0IGVhc2VkID0gZWFzZUluT3V0Q3ViaWMocHJvZ3Jlc3MpOwogICAgICBjb25zdCBwb3NlOiBSb2JvdFBvc2UgPSB7CiAgICAgICAgZWxib3c6IG1peChzdGFydC5lbGJvdywgdGFyZ2V0LmVsYm93LCBlYXNlZCksCiAgICAgICAgZm9yZWFybVNjYWxlOiBtaXgoc3RhcnQuZm9yZWFybVNjYWxlLCB0YXJnZXQuZm9yZWFybVNjYWxlLCBlYXNlZCksCiAgICAgICAgd3Jpc3RYOiBtaXgoc3RhcnQud3Jpc3RYLCB0YXJnZXQud3Jpc3RYLCBlYXNlZCksCiAgICAgICAgd3Jpc3RZOiBtaXgoc3RhcnQud3Jpc3RZLCB0YXJnZXQud3Jpc3RZLCBlYXNlZCksCiAgICAgICAgd3Jpc3RBbmdsZTogbWl4KHN0YXJ0LndyaXN0QW5nbGUsIHRhcmdldC53cmlzdEFuZ2xlLCBlYXNlZCksCiAgICAgICAgaGFuZFNjYWxlOiBtaXgoc3RhcnQuaGFuZFNjYWxlLCB0YXJnZXQuaGFuZFNjYWxlLCBlYXNlZCksCiAgICAgICAgZmluZ2VyczogdGFyZ2V0LmZpbmdlcnMubWFwKChhbmdsZSwgaW5kZXgpID0+IG1peChzdGFydC5maW5nZXJzW2luZGV4XSA/PyAwLCBhbmdsZSwgZWFzZWQpKSwKICAgICAgfTsKICAgICAgYXBwbHlQb3NlKHBvc2UpOwoKICAgICAgaWYgKHByb2dyZXNzIDwgMSkgewogICAgICAgIGZyYW1lUmVmLmN1cnJlbnQgPSB3aW5kb3cucmVxdWVzdEFuaW1hdGlvbkZyYW1lKGFuaW1hdGVUcmFuc2l0aW9uKTsKICAgICAgICByZXR1cm47CiAgICAgIH0KCiAgICAgIGFwcGx5UG9zZSh0YXJnZXQpOwogICAgICBmcmFtZVJlZi5jdXJyZW50ID0gbnVsbDsKCiAgICAgIGlmIChwaGFzZSAhPT0gImdyZWV0aW5nIikgcmV0dXJuOwoKICAgICAgLy8gVGhlIGVsYm93IHN0YXlzIGluIEdSRUVUSU5HX1BPU0U7IG9ubHkgd3Jpc3QgYW5kIGZpbmdlciBqb2ludHMgd2F2ZS4KICAgICAgY29uc3Qgd2F2ZVN0YXJ0ZWRBdCA9IG5vdzsKICAgICAgY29uc3Qgd2F2ZUR1cmF0aW9uID0gMl8yNTA7CiAgICAgIGNvbnN0IHdhdmUgPSAod2F2ZU5vdzogbnVtYmVyKSA9PiB7CiAgICAgICAgaWYgKGdlbmVyYXRpb24gIT09IGdlbmVyYXRpb25SZWYuY3VycmVudCkgcmV0dXJuOwogICAgICAgIGNvbnN0IGVsYXBzZWQgPSB3YXZlTm93IC0gd2F2ZVN0YXJ0ZWRBdDsKICAgICAgICBpZiAoZWxhcHNlZCA+PSB3YXZlRHVyYXRpb24pIHsKICAgICAgICAgIGFwcGx5UG9zZShHUkVFVElOR19QT1NFKTsKICAgICAgICAgIGZyYW1lUmVmLmN1cnJlbnQgPSBudWxsOwogICAgICAgICAgcmV0dXJuOwogICAgICAgIH0KICAgICAgICBjb25zdCBlbnZlbG9wZSA9IE1hdGguc2luKE1hdGguUEkgKiBjbGFtcDAxKGVsYXBzZWQgLyB3YXZlRHVyYXRpb24pKTsKICAgICAgICBjb25zdCBjeWNsZSA9IChlbGFwc2VkIC8gNTcwKSAqIE1hdGguUEkgKiAyOwogICAgICAgIGNvbnN0IHdyaXN0QW5nbGUgPSBNYXRoLnNpbihjeWNsZSkgKiA3LjUgKiBlbnZlbG9wZTsKICAgICAgICBjb25zdCBmaW5nZXJPZmZzZXRzID0gWzEuNSwgLTEuMiwgMS4wLCAtMS4zLCAxLjhdLm1hcCgob2Zmc2V0LCBpbmRleCkgPT4KICAgICAgICAgIE1hdGguc2luKGN5Y2xlICsgaW5kZXggKiAwLjYyKSAqIG9mZnNldCAqIGVudmVsb3BlLAogICAgICAgICk7CiAgICAgICAgYXBwbHlQb3NlKHsgLi4uR1JFRVRJTkdfUE9TRSwgd3Jpc3RBbmdsZSwgZmluZ2VyczogZmluZ2VyT2Zmc2V0cyB9KTsKICAgICAgICBmcmFtZVJlZi5jdXJyZW50ID0gd2luZG93LnJlcXVlc3RBbmltYXRpb25GcmFtZSh3YXZlKTsKICAgICAgfTsKICAgICAgZnJhbWVSZWYuY3VycmVudCA9IHdpbmRvdy5yZXF1ZXN0QW5pbWF0aW9uRnJhbWUod2F2ZSk7CiAgICB9OwoKICAgIGlmIChwaGFzZSA9PT0gImVudGVyaW5nIiAmJiBzdGFydC5lbGJvdyA9PT0gUkVTVElOR19QT1NFLmVsYm93KSB7CiAgICAgIGFwcGx5UG9zZShSRVNUSU5HX1BPU0UpOwogICAgfSBlbHNlIGlmICgKICAgICAgc3RhcnQuZWxib3cgPT09IHRhcmdldC5lbGJvdyAmJgogICAgICBzdGFydC5mb3JlYXJtU2NhbGUgPT09IHRhcmdldC5mb3JlYXJtU2NhbGUgJiYKICAgICAgc3RhcnQud3Jpc3RBbmdsZSA9PT0gdGFyZ2V0LndyaXN0QW5nbGUgJiYKICAgICAgc3RhcnQuaGFuZFNjYWxlID09PSB0YXJnZXQuaGFuZFNjYWxlCiAgICApIHsKICAgICAgYXBwbHlQb3NlKHRhcmdldCk7CiAgICB9IGVsc2UgewogICAgICBmcmFtZVJlZi5jdXJyZW50ID0gd2luZG93LnJlcXVlc3RBbmltYXRpb25GcmFtZShhbmltYXRlVHJhbnNpdGlvbik7CiAgICB9CgogICAgcmV0dXJuICgpID0+IHsKICAgICAgZ2VuZXJhdGlvblJlZi5jdXJyZW50ICs9IDE7CiAgICAgIGlmIChmcmFtZVJlZi5jdXJyZW50ICE9PSBudWxsKSB7CiAgICAgICAgd2luZG93LmNhbmNlbEFuaW1hdGlvbkZyYW1lKGZyYW1lUmVmLmN1cnJlbnQpOwogICAgICAgIGZyYW1lUmVmLmN1cnJlbnQgPSBudWxsOwogICAgICB9CiAgICB9OwogIH0sIFtwaGFzZV0pOwoKICByZXR1cm4gKAogICAgPGRpdgogICAgICBjbGFzc05hbWU9e2Bjdi1haS1yb2JvdC1jb21wYW5pb24gaXMtJHtwaGFzZX0ke2NoYXRPcGVuID8gIiBpcy1jaGF0LW9wZW4iIDogIiJ9YH0KICAgICAgZGF0YS1yb2JvdC1wb3NlPXtwaGFzZSA9PT0gImdyZWV0aW5nIiA/ICJHUkVFVElORyIgOiAiUkVTVElORyJ9CiAgICAgIGFyaWEtaGlkZGVuPXtjaGF0T3Blbn0KICAgID4KICAgICAgPGRpdiBjbGFzc05hbWU9ImN2LWFpLXJvYm90LWNhbnZhcyI+CiAgICAgICAgPHN2ZwogICAgICAgICAgY2xhc3NOYW1lPSJjdi1haS1yb2JvdC1za2VsZXRhbC1yaWciCiAgICAgICAgICB2aWV3Qm94PXtgMCAwICR7Q0FOVkFTLndpZHRofSAke0NBTlZBUy5oZWlnaHR9YH0KICAgICAgICAgIHByZXNlcnZlQXNwZWN0UmF0aW89Im5vbmUiCiAgICAgICAgICBvdmVyZmxvdz0idmlzaWJsZSIKICAgICAgICAgIHJvbGU9InByZXNlbnRhdGlvbiIKICAgICAgICAgIGFyaWEtaGlkZGVuPSJ0cnVlIgogICAgICAgID4KICAgICAgICAgIDxpbWFnZSBocmVmPSIvY29kZXZpc3VhbC10dXRvci1ib2R5LndlYnAiIHg9IjAiIHk9IjAiIHdpZHRoPXtDQU5WQVMud2lkdGh9IGhlaWdodD17Q0FOVkFTLmhlaWdodH0gcHJlc2VydmVBc3BlY3RSYXRpbz0ibm9uZSIgLz4KICAgICAgICAgIDxpbWFnZSBocmVmPSIvY29kZXZpc3VhbC10dXRvci1yaWdodC1oYW5kLXJlc3Qud2VicCIgeD0iMCIgeT0iMCIgd2lkdGg9e0NBTlZBUy53aWR0aH0gaGVpZ2h0PXtDQU5WQVMuaGVpZ2h0fSBwcmVzZXJ2ZUFzcGVjdFJhdGlvPSJub25lIiAvPgoKICAgICAgICAgIHsvKgogICAgICAgICAgICBUaGUgc2hvdWxkZXIgc2hlbGwgYW5kIHVwcGVyLWFybSBzaWxob3VldHRlIGFyZSBwYXJ0IG9mIHRoZSBzdXBwbGllZAogICAgICAgICAgICBib2R5IGFydHdvcmsuIEtlZXAgdGhhdCBhcHByb3ZlZCBhcnR3b3JrIGFuY2hvcmVkOyBhcnRpY3VsYXRlIGl0cwogICAgICAgICAgICBleGlzdGluZyBlbGJvdywgZm9yZWFybSwgd3Jpc3QsIHBhbG0gYW5kIGZpdmUgZmluZ2VyIGxheWVycyBiZWxvdy4KICAgICAgICAgICovfQogICAgICAgICAgPGcgZGF0YS1ib25lPSJzY3JlZW4tbGVmdC1zaG91bGRlci1hbmNob3IiPgogICAgICAgICAgICA8ZyByZWY9e2VsYm93Qm9uZVJlZn0gZGF0YS1ib25lPSJzY3JlZW4tbGVmdC1lbGJvdyIgdHJhbnNmb3JtPXtgcm90YXRlKCR7UkVTVElOR19QT1NFLmVsYm93fSAke0VMQk9XLnh9ICR7RUxCT1cueX0pYH0+CiAgICAgICAgICAgICAgPGcgcmVmPXtmb3JlYXJtQm9uZVJlZn0gZGF0YS1ib25lPSJzY3JlZW4tbGVmdC1mb3JlYXJtIiB0cmFuc2Zvcm09e2B0cmFuc2xhdGUoJHtFTEJPVy54fSAke0VMQk9XLnl9KSBzY2FsZSgke1JFU1RJTkdfUE9TRS5mb3JlYXJtU2NhbGV9KSB0cmFuc2xhdGUoJHstRUxCT1cueH0gJHstRUxCT1cueX0pYH0+CiAgICAgICAgICAgICAgICA8aW1hZ2UgaHJlZj0iL2NvZGV2aXN1YWwtdHV0b3ItZm9yZWFybS53ZWJwIiB4PSIwIiB5PSIwIiB3aWR0aD17Q0FOVkFTLndpZHRofSBoZWlnaHQ9e0NBTlZBUy5oZWlnaHR9IHByZXNlcnZlQXNwZWN0UmF0aW89Im5vbmUiIC8+CiAgICAgICAgICAgICAgPC9nPgogICAgICAgICAgICAgIDxnIHJlZj17d3Jpc3RPZmZzZXRSZWZ9IGRhdGEtYm9uZT0ic2NyZWVuLWxlZnQtd3Jpc3Qtb2Zmc2V0IiB0cmFuc2Zvcm09e2B0cmFuc2xhdGUoJHtSRVNUSU5HX1BPU0Uud3Jpc3RYfSAke1JFU1RJTkdfUE9TRS53cmlzdFl9KWB9PgogICAgICAgICAgICAgICAgPGcgdHJhbnNmb3JtPXtgdHJhbnNsYXRlKCR7V1JJU1QueH0gJHtXUklTVC55fSlgfT4KICAgICAgICAgICAgICAgICAgPGcgcmVmPXt3cmlzdEJvbmVSZWZ9IGRhdGEtYm9uZT0ic2NyZWVuLWxlZnQtd3Jpc3QiIHRyYW5zZm9ybT17YHJvdGF0ZSgke1JFU1RJTkdfUE9TRS53cmlzdEFuZ2xlfSkgc2NhbGUoJHtSRVNUSU5HX1BPU0UuaGFuZFNjYWxlfSlgfT4KICAgICAgICAgICAgICAgICAgICA8ZyB0cmFuc2Zvcm09e2B0cmFuc2xhdGUoJHstV1JJU1QueH0gJHstV1JJU1QueX0pYH0+CiAgICAgICAgICAgICAgICAgICAgICA8aW1hZ2UgaHJlZj0iL2NvZGV2aXN1YWwtdHV0b3ItaGFuZC53ZWJwIiB4PSIwIiB5PSIwIiB3aWR0aD17Q0FOVkFTLndpZHRofSBoZWlnaHQ9e0NBTlZBUy5oZWlnaHR9IHByZXNlcnZlQXNwZWN0UmF0aW89Im5vbmUiIC8+CiAgICAgICAgICAgICAgICAgICAgICB7ZmluZ2VyTGF5ZXJzLm1hcCgoZmluZ2VyLCBpbmRleCkgPT4gKAogICAgICAgICAgICAgICAgICAgICAgICA8ZwogICAgICAgICAgICAgICAgICAgICAgICAgIGtleT17ZmluZ2VyLm5hbWV9CiAgICAgICAgICAgICAgICAgICAgICAgICAgcmVmPXsoZWxlbWVudDogU1ZHR0VsZW1lbnQgfCBudWxsKSA9PiB7IGZpbmdlckJvbmVSZWZzLmN1cnJlbnRbaW5kZXhdID0gZWxlbWVudDsgfX0KICAgICAgICAgICAgICAgICAgICAgICAgICBkYXRhLWJvbmU9e2BzY3JlZW4tbGVmdC0ke2Zpbmdlci5uYW1lfS1maW5nZXJgfQogICAgICAgICAgICAgICAgICAgICAgICAgIHRyYW5zZm9ybT17YHRyYW5zbGF0ZSgke2Zpbmdlci54fSAke2Zpbmdlci55fSkgcm90YXRlKCR7UkVTVElOR19QT1NFLmZpbmdlcnNbaW5kZXhdfSkgdHJhbnNsYXRlKCR7LWZpbmdlci54fSAkey1maW5nZXIueX0pYH0KICAgICAgICAgICAgICAgICAgICAgICAgPgogICAgICAgICAgICAgICAgICAgICAgICAgIDxpbWFnZSBocmVmPXtmaW5nZXIuc3JjfSB4PSIwIiB5PSIwIiB3aWR0aD17Q0FOVkFTLndpZHRofSBoZWlnaHQ9e0NBTlZBUy5oZWlnaHR9IHByZXNlcnZlQXNwZWN0UmF0aW89Im5vbmUiIC8+CiAgICAgICAgICAgICAgICAgICAgICAgIDwvZz4KICAgICAgICAgICAgICAgICAgICAgICkpfQogICAgICAgICAgICAgICAgICAgIDwvZz4KICAgICAgICAgICAgICAgICAgPC9nPgogICAgICAgICAgICAgICAgPC9nPgogICAgICAgICAgICAgIDwvZz4KICAgICAgICAgICAgPC9nPgogICAgICAgICAgPC9nPgogICAgICAgIDwvc3ZnPgogICAgICA8L2Rpdj4KCiAgICAgIDxidXR0b24KICAgICAgICByZWY9e2J1dHRvblJlZn0KICAgICAgICB0eXBlPSJidXR0b24iCiAgICAgICAgY2xhc3NOYW1lPSJjdi1haS1yb2JvdC1oaXQtYXJlYSIKICAgICAgICBvbkNsaWNrPXtvbkFjdGl2YXRlfQogICAgICAgIGFyaWEtbGFiZWw9Ik9wZW4gQ09ERVZJU1VBTCBBSSBUdXRvciIKICAgICAgICBhcmlhLWV4cGFuZGVkPXtjaGF0T3Blbn0KICAgICAgICBhcmlhLWhhc3BvcHVwPSJkaWFsb2ciCiAgICAgICAgYXJpYS1jb250cm9scz0iY3YtZ2xvYmFsLWFpLWRpYWxvZyIKICAgICAgICB0YWJJbmRleD17Y2hhdE9wZW4gPyAtMSA6IDB9CiAgICAgID4KICAgICAgICA8c3BhbiBjbGFzc05hbWU9ImN2LWFpLXJvYm90LXNyLW9ubHkiPk9wZW4gQ09ERVZJU1VBTCBBSSBUdXRvciBjaGF0PC9zcGFuPgogICAgICA8L2J1dHRvbj4KICAgIDwvZGl2PgogICk7Cn0K
+'@
+$RigCssBase64 = @'
+LyogQ09ERVZJU1VBTCBDT0RFLU9OTFkgU0tFTEVUQUwgUk9CT1QgUklHIFY4CiAgIFNWRyBqb2ludCBncm91cHMgb3duIGFsbCBhcm0gdHJhbnNmb3Jtcy4gTGVnYWN5IGltYWdlL0NTUyBhcm0gc2VsZWN0b3JzIGFyZQogICBpbnRlbnRpb25hbGx5IG5vIGxvbmdlciB1c2VkIGJ5IFJvYm90Q29tcGFuaW9uLiAqLwouY3YtYWktcm9ib3QtY29tcGFuaW9uIC5jdi1haS1yb2JvdC1za2VsZXRhbC1yaWcgewogIHBvc2l0aW9uOiBhYnNvbHV0ZTsKICBpbnNldDogMDsKICBkaXNwbGF5OiBibG9jazsKICB3aWR0aDogMTAwJTsKICBoZWlnaHQ6IDEwMCU7CiAgb3ZlcmZsb3c6IHZpc2libGU7CiAgcG9pbnRlci1ldmVudHM6IG5vbmU7CiAgdXNlci1zZWxlY3Q6IG5vbmU7CiAgLXdlYmtpdC11c2VyLWRyYWc6IG5vbmU7CiAgc2hhcGUtcmVuZGVyaW5nOiBnZW9tZXRyaWNQcmVjaXNpb247Cn0KCi5jdi1haS1yb2JvdC1za2VsZXRhbC1yaWcgaW1hZ2UgewogIHBvaW50ZXItZXZlbnRzOiBub25lOwogIHVzZXItc2VsZWN0OiBub25lOwogIC13ZWJraXQtdXNlci1kcmFnOiBub25lOwp9CgpAbWVkaWEgKHByZWZlcnMtcmVkdWNlZC1tb3Rpb246IHJlZHVjZSkgewogIC5jdi1haS1yb2JvdC1jb21wYW5pb24gLmN2LWFpLXJvYm90LXNrZWxldGFsLXJpZyB7CiAgICBhbmltYXRpb246IG5vbmUgIWltcG9ydGFudDsKICAgIHRyYW5zaXRpb246IG5vbmUgIWltcG9ydGFudDsKICB9Cn0KCi8qIFByZXNlcnZlIHRoZSBhcHByb3ZlZCBib3R0b20tcmlnaHQgZG9jayBwb3NpdGlvbiBpbnRyb2R1Y2VkIHdpdGggVjcuMS4gKi8KLmN2LWFpLXJvYm90LWNvbXBhbmlvbiB7CiAgYm90dG9tOiBjYWxjKDMycHggKyBlbnYoc2FmZS1hcmVhLWluc2V0LWJvdHRvbSwgMHB4KSk7Cn0KCkBtZWRpYSAobWF4LXdpZHRoOiA3NjBweCkgewogIC5jdi1haS1yb2JvdC1jb21wYW5pb24gewogICAgYm90dG9tOiBjYWxjKDI0cHggKyBlbnYoc2FmZS1hcmVhLWluc2V0LWJvdHRvbSwgMHB4KSk7CiAgfQp9CgpAbWVkaWEgKG1heC1oZWlnaHQ6IDYyMHB4KSBhbmQgKG1pbi13aWR0aDogNzYxcHgpIHsKICAuY3YtYWktcm9ib3QtY29tcGFuaW9uIHsKICAgIGJvdHRvbTogY2FsYygyNHB4ICsgZW52KHNhZmUtYXJlYS1pbnNldC1ib3R0b20sIDBweCkpOwogIH0KfQo=
+'@
+$RobotUpdated = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(($RobotBase64 -replace '\s', '')))
+$RigCss = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(($RigCssBase64 -replace '\s', '')))
+$CssUpdated = $CssPrefix + "`r`n" + $RigCss
+
+# Preflight the two explicit poses, joint hierarchy, five finger layers and preserved tutor contract.
+$RequiredSourceTokens = @(
+    'const RESTING_POSE: RobotPose',
+    'const GREETING_POSE: RobotPose',
+    'data-bone="screen-left-elbow"',
+    'data-bone="screen-left-forearm"',
+    'data-bone="screen-left-wrist"',
+    'data-bone={`screen-left-${finger.name}-finger`}',
+    'data-robot-pose={phase === "greeting" ? "GREETING" : "RESTING"}',
+    'window.requestAnimationFrame',
+    'window.cancelAnimationFrame',
+    'prefers-reduced-motion: reduce',
+    'codevisual-tutor-right-hand-rest.webp'
+)
+foreach ($Token in $RequiredSourceTokens) {
+    if ($RobotUpdated -notmatch [regex]::Escape($Token)) {
+        throw "New skeletal rig preflight failed; missing token: $Token. No files were changed."
+    }
+}
+if ($RobotUpdated -match 'cv-ai-robot-arm-group|data-arm-pose=') {
+    throw 'New component still contains legacy CSS arm selectors or pose state. No files were changed.'
+}
+if ($RigCss -notmatch 'cv-ai-robot-skeletal-rig' -or $RigCss -notmatch 'bottom: calc\(32px') {
+    throw 'New skeletal rig layout CSS failed preflight. No files were changed.'
+}
+
+$BackupRoot = Join-Path $ProjectRoot 'CODEVISUAL-Backups'
+$Stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+$BackupDir = Join-Path $BackupRoot "Robot-Code-Skeletal-Rig-V8-$Stamp"
+New-Item -ItemType Directory -Path $BackupDir -Force | Out-Null
+Copy-Item -LiteralPath $RobotFile -Destination (Join-Path $BackupDir 'RobotCompanion.tsx.before') -Force
+Copy-Item -LiteralPath $CssFile -Destination (Join-Path $BackupDir 'App.css.before') -Force
+
+function Write-Utf8PreservingBom([string]$Path, [string]$Content, [string]$ReferencePath) {
+    $OriginalBytes = [System.IO.File]::ReadAllBytes($ReferencePath)
+    $HasBom = ($OriginalBytes.Length -ge 3 -and $OriginalBytes[0] -eq 0xEF -and $OriginalBytes[1] -eq 0xBB -and $OriginalBytes[2] -eq 0xBF)
+    $Encoding = [System.Text.UTF8Encoding]::new($HasBom)
+    [System.IO.File]::WriteAllText($Path, $Content, $Encoding)
+}
+
+$RobotTemp = "$RobotFile.v8.tmp"
+$CssTemp = "$CssFile.v8.tmp"
+try {
+    Write-Utf8PreservingBom -Path $RobotTemp -Content $RobotUpdated -ReferencePath $RobotFile
+    Write-Utf8PreservingBom -Path $CssTemp -Content $CssUpdated -ReferencePath $CssFile
+    Move-Item -LiteralPath $RobotTemp -Destination $RobotFile -Force
+    Move-Item -LiteralPath $CssTemp -Destination $CssFile -Force
+
+    $RobotCheck = [System.IO.File]::ReadAllText($RobotFile)
+    $CssCheck = [System.IO.File]::ReadAllText($CssFile)
+    $CheckTokens = @(
+        'const RESTING_POSE: RobotPose',
+        'const GREETING_POSE: RobotPose',
+        'data-bone="screen-left-elbow"',
+        'data-bone="screen-left-wrist"',
+        'codevisual-tutor-finger-pinky.webp',
+        'codevisual-tutor-finger-ring.webp',
+        'codevisual-tutor-finger-middle.webp',
+        'codevisual-tutor-finger-index.webp',
+        'codevisual-tutor-finger-thumb.webp',
+        'data-robot-pose={phase === "greeting" ? "GREETING" : "RESTING"}'
+    )
+    foreach ($Token in $CheckTokens) {
+        if ($RobotCheck -notmatch [regex]::Escape($Token)) { throw "Post-write source verification failed: $Token" }
+    }
+    if ($CssCheck -notmatch 'CODEVISUAL CODE-ONLY SKELETAL ROBOT RIG V8' -or
+        $CssCheck -notmatch 'cv-ai-robot-skeletal-rig') {
+        throw 'Post-write CSS verification failed.'
+    }
+    if ($RobotCheck -match 'data-arm-pose=|cv-ai-robot-arm-group') {
+        throw 'Legacy transform rig references remain in the new component.'
+    }
+}
+catch {
+    if (Test-Path -LiteralPath $RobotTemp) { Remove-Item -LiteralPath $RobotTemp -Force }
+    if (Test-Path -LiteralPath $CssTemp) { Remove-Item -LiteralPath $CssTemp -Force }
+    Copy-Item -LiteralPath (Join-Path $BackupDir 'RobotCompanion.tsx.before') -Destination $RobotFile -Force
+    Copy-Item -LiteralPath (Join-Path $BackupDir 'App.css.before') -Destination $CssFile -Force
+    throw "Rig installation failed; both source files were restored from backup. Details: $($_.Exception.Message)"
+}
+
+Write-Host "`n===== CODEVISUAL CODE-ONLY SKELETAL RIG V8 INSTALLED =====" -ForegroundColor Green
+Write-Host 'RESTING: exact existing calibrated side-rest coordinates; screen-right hand remains static.' -ForegroundColor Green
+Write-Host 'GREETING: only the screen-left elbow/forearm/wrist and five finger joints animate.' -ForegroundColor Green
+Write-Host 'The supplied robot body, face, colors, scale, placement, right hand and greeting bubble are preserved.' -ForegroundColor Green
+Write-Host 'Animation is driven by requestAnimationFrame with cancellable transitions and a single pose controller.' -ForegroundColor Green
+Write-Host 'The existing GlobalAITutor greeting scheduler was not modified.' -ForegroundColor Green
+Write-Host "Backup: $BackupDir" -ForegroundColor Cyan
+Write-Host 'Changed files: src\RobotCompanion.tsx and src\App.css only.' -ForegroundColor Gray
+Write-Host 'No dependencies installed; no commit, push, or deployment performed.' -ForegroundColor Gray

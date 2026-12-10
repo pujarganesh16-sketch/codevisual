@@ -9,7 +9,6 @@ const isolationHeaders = {
 export default defineConfig({
   server: {
     headers: isolationHeaders,
-    proxy: { '/api': 'http://127.0.0.1:3001' },
   },
   preview: {
     headers: isolationHeaders,

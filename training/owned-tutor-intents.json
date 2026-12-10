@@ -1,0 +1,750 @@
+{
+  "version": 1,
+  "description": "First-party CODEVISUAL tutor intent training examples. Authored for local model training; contains no pretrained or third-party model data.",
+  "examples": [
+    {
+      "intent": "greeting",
+      "text": "hello"
+    },
+    {
+      "intent": "greeting",
+      "text": "hi there"
+    },
+    {
+      "intent": "greeting",
+      "text": "hey CODEVISUAL tutor"
+    },
+    {
+      "intent": "greeting",
+      "text": "good morning"
+    },
+    {
+      "intent": "greeting",
+      "text": "good afternoon tutor"
+    },
+    {
+      "intent": "greeting",
+      "text": "good evening"
+    },
+    {
+      "intent": "greeting",
+      "text": "how are you doing"
+    },
+    {
+      "intent": "greeting",
+      "text": "hello assistant"
+    },
+    {
+      "intent": "greeting",
+      "text": "hey, are you there"
+    },
+    {
+      "intent": "greeting",
+      "text": "nice to meet you"
+    },
+    {
+      "intent": "greeting",
+      "text": "hi, let's learn Python"
+    },
+    {
+      "intent": "greeting",
+      "text": "start a conversation"
+    },
+    {
+      "intent": "capabilities",
+      "text": "what can you do"
+    },
+    {
+      "intent": "capabilities",
+      "text": "who are you"
+    },
+    {
+      "intent": "capabilities",
+      "text": "show me your capabilities"
+    },
+    {
+      "intent": "capabilities",
+      "text": "what topics can you teach"
+    },
+    {
+      "intent": "capabilities",
+      "text": "how can you help me learn programming"
+    },
+    {
+      "intent": "capabilities",
+      "text": "what features do you support"
+    },
+    {
+      "intent": "capabilities",
+      "text": "can you help me debug Python"
+    },
+    {
+      "intent": "capabilities",
+      "text": "tell me about this tutor"
+    },
+    {
+      "intent": "capabilities",
+      "text": "what are your skills"
+    },
+    {
+      "intent": "capabilities",
+      "text": "can you inspect my code and output"
+    },
+    {
+      "intent": "explain_concept",
+      "text": "explain Python for loops"
+    },
+    {
+      "intent": "explain_concept",
+      "text": "what is a while loop in Python"
+    },
+    {
+      "intent": "explain_concept",
+      "text": "teach me Python functions"
+    },
+    {
+      "intent": "explain_concept",
+      "text": "explain variables and assignment"
+    },
+    {
+      "intent": "explain_concept",
+      "text": "how do Python lists work"
+    },
+    {
+      "intent": "explain_concept",
+      "text": "what is a dictionary in Python"
+    },
+    {
+      "intent": "explain_concept",
+      "text": "explain recursion with a simple definition"
+    },
+    {
+      "intent": "explain_concept",
+      "text": "teach me classes and objects"
+    },
+    {
+      "intent": "explain_concept",
+      "text": "how does exception handling work"
+    },
+    {
+      "intent": "explain_concept",
+      "text": "explain list comprehensions"
+    },
+    {
+      "intent": "explain_concept",
+      "text": "what is binary search"
+    },
+    {
+      "intent": "explain_concept",
+      "text": "teach me sorting algorithms"
+    },
+    {
+      "intent": "explain_concept",
+      "text": "what is a tuple"
+    },
+    {
+      "intent": "explain_concept",
+      "text": "explain Python operators"
+    },
+    {
+      "intent": "explain_concept",
+      "text": "how do if and else conditions work"
+    },
+    {
+      "intent": "explain_concept",
+      "text": "teach me iterators and generators"
+    },
+    {
+      "intent": "explain_concept",
+      "text": "what is a Python set"
+    },
+    {
+      "intent": "explain_concept",
+      "text": "explain modules and imports"
+    },
+    {
+      "intent": "explain_concept",
+      "text": "how does a stack data structure work"
+    },
+    {
+      "intent": "explain_concept",
+      "text": "explain queues and FIFO"
+    },
+    {
+      "intent": "explain_concept",
+      "text": "teach me Python decorators"
+    },
+    {
+      "intent": "explain_concept",
+      "text": "what is a lambda function"
+    },
+    {
+      "intent": "explain_concept",
+      "text": "explain file handling in Python"
+    },
+    {
+      "intent": "explain_concept",
+      "text": "how do dictionaries store key value pairs"
+    },
+    {
+      "intent": "explain_concept",
+      "text": "what does the range function do"
+    },
+    {
+      "intent": "explain_concept",
+      "text": "explain Python slicing"
+    },
+    {
+      "intent": "explain_concept",
+      "text": "teach me object oriented programming"
+    },
+    {
+      "intent": "explain_concept",
+      "text": "what is a linked list"
+    },
+    {
+      "intent": "explain_concept",
+      "text": "explain time complexity Big O"
+    },
+    {
+      "intent": "explain_concept",
+      "text": "how does a binary tree work"
+    },
+    {
+      "intent": "explain_concept",
+      "text": "explain Python scope and namespaces"
+    },
+    {
+      "intent": "code_help",
+      "text": "why does my code raise a NameError"
+    },
+    {
+      "intent": "code_help",
+      "text": "debug this Python traceback"
+    },
+    {
+      "intent": "code_help",
+      "text": "fix the syntax error in my program"
+    },
+    {
+      "intent": "code_help",
+      "text": "why is this script crashing"
+    },
+    {
+      "intent": "code_help",
+      "text": "explain this TypeError"
+    },
+    {
+      "intent": "code_help",
+      "text": "find the bug in my code"
+    },
+    {
+      "intent": "code_help",
+      "text": "why does my code print the wrong output"
+    },
+    {
+      "intent": "code_help",
+      "text": "help me fix an indentation error"
+    },
+    {
+      "intent": "code_help",
+      "text": "what caused this exception"
+    },
+    {
+      "intent": "code_help",
+      "text": "debug my Python program"
+    },
+    {
+      "intent": "code_help",
+      "text": "I am getting an IndexError, how do I fix it"
+    },
+    {
+      "intent": "code_help",
+      "text": "why do I get a KeyError"
+    },
+    {
+      "intent": "code_help",
+      "text": "my loop never stops, find the problem"
+    },
+    {
+      "intent": "code_help",
+      "text": "the code runs but calculates the wrong result"
+    },
+    {
+      "intent": "code_help",
+      "text": "analyze this Python error message"
+    },
+    {
+      "intent": "code_help",
+      "text": "help me understand the traceback line"
+    },
+    {
+      "intent": "code_help",
+      "text": "why am I seeing ZeroDivisionError"
+    },
+    {
+      "intent": "code_help",
+      "text": "locate the runtime bug in this code"
+    },
+    {
+      "intent": "code_help",
+      "text": "my program has a bug, troubleshoot it"
+    },
+    {
+      "intent": "review_code",
+      "text": "review my Python code"
+    },
+    {
+      "intent": "review_code",
+      "text": "suggest improvements to this program"
+    },
+    {
+      "intent": "review_code",
+      "text": "make my code cleaner and easier to read"
+    },
+    {
+      "intent": "review_code",
+      "text": "refactor this function"
+    },
+    {
+      "intent": "review_code",
+      "text": "check my code quality"
+    },
+    {
+      "intent": "review_code",
+      "text": "how can I optimize this code"
+    },
+    {
+      "intent": "review_code",
+      "text": "review this solution for readability"
+    },
+    {
+      "intent": "review_code",
+      "text": "find repeated logic in my program"
+    },
+    {
+      "intent": "review_code",
+      "text": "is this Python code maintainable"
+    },
+    {
+      "intent": "review_code",
+      "text": "recommend better variable names"
+    },
+    {
+      "intent": "review_code",
+      "text": "evaluate my function design"
+    },
+    {
+      "intent": "review_code",
+      "text": "suggest a more efficient implementation"
+    },
+    {
+      "intent": "review_code",
+      "text": "check whether my solution follows good practices"
+    },
+    {
+      "intent": "review_code",
+      "text": "can this code be simplified"
+    },
+    {
+      "intent": "review_code",
+      "text": "audit my Python code structure"
+    },
+    {
+      "intent": "follow_up",
+      "text": "show another example"
+    },
+    {
+      "intent": "follow_up",
+      "text": "explain that more simply"
+    },
+    {
+      "intent": "follow_up",
+      "text": "can you explain more"
+    },
+    {
+      "intent": "follow_up",
+      "text": "why does that happen"
+    },
+    {
+      "intent": "follow_up",
+      "text": "walk through it step by step"
+    },
+    {
+      "intent": "follow_up",
+      "text": "can you clarify the previous answer"
+    },
+    {
+      "intent": "follow_up",
+      "text": "I still do not understand"
+    },
+    {
+      "intent": "follow_up",
+      "text": "give me more details about that"
+    },
+    {
+      "intent": "follow_up",
+      "text": "what do you mean by that"
+    },
+    {
+      "intent": "follow_up",
+      "text": "explain the last part again"
+    },
+    {
+      "intent": "follow_up",
+      "text": "continue from where we stopped"
+    },
+    {
+      "intent": "follow_up",
+      "text": "can you make that beginner friendly"
+    },
+    {
+      "intent": "follow_up",
+      "text": "compare it with the previous concept"
+    },
+    {
+      "intent": "learning_activity",
+      "text": "give me a Python practice exercise"
+    },
+    {
+      "intent": "learning_activity",
+      "text": "quiz me on Python loops"
+    },
+    {
+      "intent": "learning_activity",
+      "text": "create a beginner coding challenge"
+    },
+    {
+      "intent": "learning_activity",
+      "text": "give me a problem to solve"
+    },
+    {
+      "intent": "learning_activity",
+      "text": "test my understanding of functions"
+    },
+    {
+      "intent": "learning_activity",
+      "text": "give me a small programming task"
+    },
+    {
+      "intent": "learning_activity",
+      "text": "I want to practice dictionaries"
+    },
+    {
+      "intent": "learning_activity",
+      "text": "ask me a question about lists"
+    },
+    {
+      "intent": "learning_activity",
+      "text": "make an exercise about conditions"
+    },
+    {
+      "intent": "learning_activity",
+      "text": "give me a coding quiz with hints"
+    },
+    {
+      "intent": "learning_activity",
+      "text": "help me practice recursion"
+    },
+    {
+      "intent": "learning_activity",
+      "text": "give me a problem and let me try first"
+    },
+    {
+      "intent": "learning_activity",
+      "text": "show me a simple Python loop example"
+    },
+    {
+      "intent": "learning_activity",
+      "text": "give me a code example for functions"
+    },
+    {
+      "intent": "learning_activity",
+      "text": "demonstrate a list comprehension"
+    },
+    {
+      "intent": "learning_activity",
+      "text": "show sample code for dictionaries"
+    },
+    {
+      "intent": "learning_activity",
+      "text": "write a short example using a while loop"
+    },
+    {
+      "intent": "learning_activity",
+      "text": "can I see a practical example"
+    },
+    {
+      "intent": "learning_activity",
+      "text": "provide a runnable code snippet"
+    },
+    {
+      "intent": "learning_activity",
+      "text": "illustrate recursion with code"
+    },
+    {
+      "intent": "learning_activity",
+      "text": "show a small example of a class"
+    },
+    {
+      "intent": "learning_activity",
+      "text": "give a working example with output"
+    },
+    {
+      "intent": "learning_activity",
+      "text": "demonstrate how range works in code"
+    },
+    {
+      "intent": "learning_activity",
+      "text": "show a practical Python example"
+    },
+    {
+      "intent": "code_help",
+      "text": "what is the output of this Python code"
+    },
+    {
+      "intent": "code_help",
+      "text": "explain what this program prints"
+    },
+    {
+      "intent": "code_help",
+      "text": "predict the output of this loop"
+    },
+    {
+      "intent": "code_help",
+      "text": "why does this code display these numbers"
+    },
+    {
+      "intent": "code_help",
+      "text": "walk me through the program output"
+    },
+    {
+      "intent": "code_help",
+      "text": "what will print when I run this"
+    },
+    {
+      "intent": "code_help",
+      "text": "explain the result line by line"
+    },
+    {
+      "intent": "code_help",
+      "text": "how is this output produced"
+    },
+    {
+      "intent": "code_help",
+      "text": "trace the values printed by this code"
+    },
+    {
+      "intent": "code_help",
+      "text": "why is the result 6"
+    },
+    {
+      "intent": "code_help",
+      "text": "show the execution result for this example"
+    },
+    {
+      "intent": "code_help",
+      "text": "explain the console output"
+    },
+    {
+      "intent": "unsupported",
+      "text": "what is the weather forecast tomorrow"
+    },
+    {
+      "intent": "unsupported",
+      "text": "book a flight to London"
+    },
+    {
+      "intent": "unsupported",
+      "text": "write a romantic song for me"
+    },
+    {
+      "intent": "unsupported",
+      "text": "who won the latest cricket match"
+    },
+    {
+      "intent": "unsupported",
+      "text": "tell me today's stock market price"
+    },
+    {
+      "intent": "unsupported",
+      "text": "order food from a restaurant"
+    },
+    {
+      "intent": "unsupported",
+      "text": "find nearby hotels for my holiday"
+    },
+    {
+      "intent": "unsupported",
+      "text": "what is the current news in politics"
+    },
+    {
+      "intent": "unsupported",
+      "text": "generate an image of a mountain"
+    },
+    {
+      "intent": "unsupported",
+      "text": "play music for me"
+    },
+    {
+      "intent": "unsupported",
+      "text": "calculate my income tax filing"
+    },
+    {
+      "intent": "unsupported",
+      "text": "send an email to my manager"
+    },
+    {
+      "intent": "unsupported",
+      "text": "what time is sunset today"
+    },
+    {
+      "intent": "unsupported",
+      "text": "recommend a movie to watch tonight"
+    },
+    {
+      "intent": "unsupported",
+      "text": "translate this paragraph into French"
+    },
+    {
+      "intent": "capabilities",
+      "text": "what kinds of programming questions can you answer"
+    },
+    {
+      "intent": "capabilities",
+      "text": "tell me which coding topics you support"
+    },
+    {
+      "intent": "capabilities",
+      "text": "what can I ask this Python tutor"
+    },
+    {
+      "intent": "capabilities",
+      "text": "are you capable of inspecting my editor code"
+    },
+    {
+      "intent": "capabilities",
+      "text": "can you inspect the code in my workspace"
+    },
+    {
+      "intent": "capabilities",
+      "text": "what can this coding assistant help me with"
+    },
+    {
+      "intent": "capabilities",
+      "text": "can you explain errors and programming concepts"
+    },
+    {
+      "intent": "capabilities",
+      "text": "what functions are available in this tutor"
+    },
+    {
+      "intent": "capabilities",
+      "text": "list the learning features you provide"
+    },
+    {
+      "intent": "capabilities",
+      "text": "what sort of help can you provide for Python"
+    },
+    {
+      "intent": "capabilities",
+      "text": "how do you assist people learning programming"
+    },
+    {
+      "intent": "capabilities",
+      "text": "describe your role as a coding tutor"
+    },
+    {
+      "intent": "capabilities",
+      "text": "can you review code and explain Python lessons"
+    },
+    {
+      "intent": "capabilities",
+      "text": "which tasks are supported by this assistant"
+    },
+    {
+      "intent": "capabilities",
+      "text": "what topics and tools are available here"
+    },
+    {
+      "intent": "capabilities",
+      "text": "can you read my program when I share it"
+    },
+    {
+      "intent": "follow_up",
+      "text": "show another example from that topic"
+    },
+    {
+      "intent": "follow_up",
+      "text": "another example please"
+    },
+    {
+      "intent": "follow_up",
+      "text": "can you show one more example"
+    },
+    {
+      "intent": "follow_up",
+      "text": "explain the last answer in simpler words"
+    },
+    {
+      "intent": "follow_up",
+      "text": "please continue this explanation"
+    },
+    {
+      "intent": "follow_up",
+      "text": "give me a different example of the same idea"
+    },
+    {
+      "intent": "follow_up",
+      "text": "can you expand on the previous explanation"
+    },
+    {
+      "intent": "follow_up",
+      "text": "what was the reason for that again"
+    },
+    {
+      "intent": "code_help",
+      "text": "what should my Python code print when it runs"
+    },
+    {
+      "intent": "code_help",
+      "text": "explain the output displayed by my program"
+    },
+    {
+      "intent": "code_help",
+      "text": "what result should I expect after executing this code"
+    },
+    {
+      "intent": "code_help",
+      "text": "trace what happens when this script executes"
+    },
+    {
+      "intent": "code_help",
+      "text": "why does my program display an unexpected result"
+    },
+    {
+      "intent": "code_help",
+      "text": "help me understand the console output from my code"
+    },
+    {
+      "intent": "explain_concept",
+      "text": "explain a conditional statement in Python"
+    },
+    {
+      "intent": "explain_concept",
+      "text": "how do Python functions return data to the caller"
+    },
+    {
+      "intent": "explain_concept",
+      "text": "describe the difference between lists and tuples"
+    },
+    {
+      "intent": "explain_concept",
+      "text": "teach me the idea behind Python iteration"
+    },
+    {
+      "intent": "explain_concept",
+      "text": "help me understand dictionary key value storage"
+    }
+  ]
+}

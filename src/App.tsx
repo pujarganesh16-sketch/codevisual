@@ -1,6 +1,18 @@
 import GlobalAITutor from "./GlobalAITutor";
 import WorkspaceErrorBoundary from "./WorkspaceErrorBoundary";
-import type { ProjectFile } from "./ProjectWorkspace";
+import type { ProjectFile } from "./pythonStudioProject";
+import {
+  canTransitionExecutionState,
+  createExecutionWatchdog,
+  type ExecutionWatchdog,
+  type PythonExecutionState,
+} from "./pythonStudioExecution";
+import {
+  getTerminalPreview,
+  parseProjectDocument,
+  serializeStoredProject,
+  validateProjectFiles,
+} from "./pythonStudioProject";
 
 import { lazy, memo, startTransition, Suspense, useCallback, useDeferredValue, useEffect, useMemo, useState, useRef } from "react";
 import {
@@ -54,6 +66,15 @@ type TraceStep = {
   callStack?: TraceFrame[];
   stackDepth?: number;
   lineVisit?: number | null;
+};
+
+type ActivePythonExecution = {
+  runId: number;
+  worker: Worker;
+  inputBuffer: SharedArrayBuffer | null;
+  debugControlBuffer: SharedArrayBuffer | null;
+  watchdog: ExecutionWatchdog | null;
+  settle: (() => void) | null;
 };
 
 const StructuredValueView = memo(function StructuredValueView({
@@ -182,6 +203,8 @@ const CourseManagement = lazy(() => import("./CourseManagement"));
 const StudentDashboard = lazy(() => import("./StudentDashboard"));
 const DataStructureVisualizer = lazy(() => import("./DataStructureVisualizer"));
 const AlgorithmVisualizer = lazy(() => import("./AlgorithmVisualizer"));
+const MathematicsVisualizer = lazy(() => import("./MathematicsVisualizer"));
+const OperatingSystemVisualizer = lazy(() => import("./OperatingSystemVisualizer"));
 
 
 function App() {
@@ -215,22 +238,8 @@ function App() {
   const [projectFiles, setProjectFiles] = useState<ProjectFile[]>(() => {
     try {
       const raw = window.localStorage.getItem("codevisual.project.v1");
-      if (raw) {
-        const parsed = JSON.parse(raw) as { files?: unknown };
-        if (Array.isArray(parsed.files) && parsed.files.length > 0 && parsed.files.length <= 1000) {
-          const valid = parsed.files.filter((item): item is ProjectFile => Boolean(
-            item && typeof item === "object" &&
-            typeof (item as ProjectFile).path === "string" &&
-            typeof (item as ProjectFile).content === "string" &&
-            (item as ProjectFile).path.length <= 240 &&
-            !(item as ProjectFile).path.startsWith("/") &&
-            !(item as ProjectFile).path.includes("\\") &&
-            (item as ProjectFile).path.split("/").every((part) => part && part !== "." && part !== "..")
-          ));
-          if (valid.length > 0 && valid.length === parsed.files.length) return valid;
-        }
-      }
-    } catch { /* Recover from an invalid project record using the legacy editor file. */ }
+      if (raw) return parseProjectDocument(JSON.parse(raw));
+    } catch { /* Recover with the legacy single-file editor snapshot. */ }
     try {
       return [{ path: "main.py", content: window.localStorage.getItem("codevisual.python-studio.code.v1") ?? starterCode }];
     } catch {
@@ -244,97 +253,117 @@ function App() {
     } catch { return projectFiles[0]?.path ?? "main.py"; }
   });
   const [code, setCode] = useState(() => projectFiles.find((file) => file.path === activeFilePath)?.content ?? starterCode);
+  const projectFilesRef = useRef<ProjectFile[]>(projectFiles);
+  const activeFilePathRef = useRef(activeFilePath);
+  const codeRef = useRef(code);
   const [saveStatus, setSaveStatus] = useState("Saved");
 
   function updateProjectFiles(next: ProjectFile[]) {
+    projectFilesRef.current = next;
     setProjectFiles(next);
     setSaveStatus("Saving…");
   }
 
   const handleCodeChange = useCallback((nextCode: string) => {
+    codeRef.current = nextCode;
     setCode(nextCode);
-    setProjectFiles((previous) =>
-      previous.map((file) =>
-        file.path === activeFilePath ? { ...file, content: nextCode } : file
-      )
+    const nextFiles = projectFilesRef.current.map((file) =>
+      file.path === activeFilePathRef.current ? { ...file, content: nextCode } : file
     );
+    projectFilesRef.current = nextFiles;
+    setProjectFiles(nextFiles);
     setSaveStatus("Saving…");
-  }, [activeFilePath]);
+  }, []);
 
-  function saveProjectNow() {
-    const current = projectFiles.map((file) => file.path === activeFilePath ? { ...file, content: code } : file);
+  const saveProjectNow = useCallback(() => {
     try {
-      const serialized = JSON.stringify({ version: 1, files: current });
-      if (new Blob([serialized]).size > 4 * 1024 * 1024) throw new Error("Project exceeds local browser storage limit.");
+      const latestCode = codeRef.current;
+      const current = projectFilesRef.current.map((file) =>
+        file.path === activeFilePathRef.current ? { ...file, content: latestCode } : file
+      );
+      const serialized = serializeStoredProject(current);
       window.localStorage.setItem("codevisual.project.v1", serialized);
-      window.localStorage.setItem("codevisual.python-studio.code.v1", code);
+      window.localStorage.setItem("codevisual.python-studio.code.v1", latestCode);
+      projectFilesRef.current = current;
       setSaveStatus("Saved");
-    } catch { setSaveStatus("Storage full · export project"); }
-  }
+    } catch {
+      setSaveStatus("Save failed · export project");
+    }
+  }, []);
 
   function selectProjectFile(path: string) {
-    const target = projectFiles.find((file) => file.path === path);
+    const target = projectFilesRef.current.find((file) => file.path === path);
     if (!target) return;
+    activeFilePathRef.current = path;
+    codeRef.current = target.content;
     setActiveFilePath(path);
     setCode(target.content);
     try { window.localStorage.setItem("codevisual.project.active.v1", path); } catch { /* Storage is optional. */ }
   }
 
   function createProjectFile(path: string) {
-    if (projectFiles.some((file) => file.path === path)) return;
-    const next = [...projectFiles, { path, content: "" }];
+    const current = projectFilesRef.current;
+    if (current.some((file) => file.path === path)) return;
+    const next = [...current, { path, content: "" }];
     updateProjectFiles(next);
+    activeFilePathRef.current = path;
+    codeRef.current = "";
     setActiveFilePath(path);
     setCode("");
     try { window.localStorage.setItem("codevisual.project.active.v1", path); } catch { /* Optional. */ }
   }
 
   function renameProjectFile(oldPath: string, newPath: string) {
-    const next = projectFiles.map((file) => file.path === oldPath ? { ...file, path: newPath } : file);
+    const next = projectFilesRef.current.map((file) => file.path === oldPath ? { ...file, path: newPath } : file);
     updateProjectFiles(next);
-    if (activeFilePath === oldPath) {
+    if (activeFilePathRef.current === oldPath) {
+      activeFilePathRef.current = newPath;
       setActiveFilePath(newPath);
       try { window.localStorage.setItem("codevisual.project.active.v1", newPath); } catch { /* Optional. */ }
     }
   }
 
   function deleteProjectFile(path: string) {
-    if (projectFiles.length <= 1) return;
-    const next = projectFiles.filter((file) => file.path !== path);
+    const current = projectFilesRef.current;
+    if (current.length <= 1) return;
+    const next = current.filter((file) => file.path !== path);
     updateProjectFiles(next);
-    if (activeFilePath === path) selectProjectFile(next[0].path);
+    if (activeFilePathRef.current === path) {
+      selectProjectFile(next[0].path);
+    }
   }
 
   function importProjectFiles(files: ProjectFile[]) {
-    updateProjectFiles(files);
-    const entry = files.find((file) => file.path === "main.py") ?? files[0];
+    const validated = validateProjectFiles(files);
+    updateProjectFiles(validated);
+    const entry = validated.find((file) => file.path === "main.py") ?? validated[0];
+    activeFilePathRef.current = entry.path;
+    codeRef.current = entry.content;
     setActiveFilePath(entry.path);
     setCode(entry.content);
     try { window.localStorage.setItem("codevisual.project.active.v1", entry.path); } catch { /* Optional. */ }
   }
 
-  // Persist the project and legacy single-file snapshot in one debounced
-  // transaction. The previous two effects serialized/wrote overlapping data
-  // independently after every edit.
+  // Persist one validated snapshot after edits settle. Save status changes to
+  // "Saved" only after both writes complete without throwing.
   useEffect(() => {
     const saveTimer = window.setTimeout(() => {
-      try {
-        const serialized = JSON.stringify({ version: 1, files: projectFiles });
-        if (new Blob([serialized]).size > 4 * 1024 * 1024) {
-          throw new Error("Project exceeds local browser storage limit.");
-        }
-        window.localStorage.setItem("codevisual.project.v1", serialized);
-        window.localStorage.setItem("codevisual.python-studio.code.v1", code);
-        setSaveStatus("Saved");
-      } catch {
-        setSaveStatus("Storage full · export project");
-      }
+      // Read refs at commit time so a delayed save cannot overwrite a newer
+      // file switch or edit with the values captured by an older render.
+      saveProjectNow();
     }, 450);
 
     return () => window.clearTimeout(saveTimer);
-  }, [code, projectFiles]);
+  }, [code, projectFiles, activeFilePath, saveProjectNow]);
+
+  useEffect(() => {
+    const handlePageHide = () => saveProjectNow();
+    window.addEventListener("pagehide", handlePageHide);
+    return () => window.removeEventListener("pagehide", handlePageHide);
+  }, [saveProjectNow]);
 
   const [output, setOutput] = useState("Your program output will appear here.");
+  const terminalPreview = useMemo(() => getTerminalPreview(output), [output]);
   const outputBufferRef = useRef<string[]>([]);
   const outputFrameRef = useRef<number | null>(null);
   const terminalBodyRef = useRef<HTMLDivElement | null>(null);
@@ -389,6 +418,12 @@ function App() {
   }, [output]);
 
   const [status, setStatus] = useState("Ready");
+  const [executionState, setExecutionState] = useState<PythonExecutionState>("idle");
+  const transitionExecutionState = (next: PythonExecutionState) => {
+    setExecutionState((current) =>
+      canTransitionExecutionState(current, next) ? next : current
+    );
+  };
   const [running, setRunning] = useState(false);
   const [terminalInput, setTerminalInput] = useState("");
   const [inputRequested, setInputRequested] = useState(false);
@@ -396,9 +431,34 @@ function App() {
   const debugControlBufferRef = useRef<SharedArrayBuffer | null>(null);
   const pythonSessionRef = useRef<string | null>(null);
   const pythonWorkerRef = useRef<Worker | null>(null);
+  const activeExecutionRef = useRef<ActivePythonExecution | null>(null);
+  const inputSubmittedRef = useRef(false);
   // CODEVISUAL_STAGE62_PERFORMANCE_GUARD
   const runLockRef = useRef(false);
   const runGenerationRef = useRef(0);
+
+  useEffect(() => () => {
+    runGenerationRef.current += 1;
+    const activeRun = activeExecutionRef.current;
+    if (activeRun) {
+      if (activeRun.inputBuffer) {
+        const inputState = new Int32Array(activeRun.inputBuffer, 0, 2);
+        Atomics.store(inputState, 0, 2);
+        Atomics.notify(inputState, 0);
+      }
+      activeRun.watchdog?.dispose();
+      activeRun.settle?.();
+      if (pythonWorkerRef.current === activeRun.worker) {
+        pythonWorkerRef.current = null;
+      }
+      activeRun.worker.terminate();
+    }
+    const warmWorker = pythonWorkerRef.current;
+    if (warmWorker) warmWorker.terminate();
+    pythonWorkerRef.current = null;
+    inputBufferRef.current = null;
+    debugControlBufferRef.current = null;
+  }, []);
   const [steps, setSteps] = useState<TraceStep[]>([]);
   const traceCountRef = useRef(0);
   const [currentStep, setCurrentStep] = useState(0);
@@ -410,6 +470,13 @@ function App() {
   const [debugVariables, setDebugVariables] = useState<Record<string, string>>({});
   const [breakpoints, setBreakpoints] = useState<number[]>([]);
   const [pauseOnExceptions, setPauseOnExceptions] = useState(true);
+  const toggleBreakpoint = useCallback((line: number) => {
+    setBreakpoints((previous) =>
+      previous.includes(line)
+        ? previous.filter((item) => item !== line)
+        : [...previous, line].sort((a, b) => a - b)
+    );
+  }, []);
 
   const activeStep = steps[currentStep];
   const deferredEditorCode = useDeferredValue(code);
@@ -578,10 +645,9 @@ const codeLines = useMemo(
     ? getStepExplanation(activeStep, activeLineText)
     : "";
   function sendPythonInput() {
-    if (!running || !inputRequested) return;
+    if (!running || !inputRequested || inputSubmittedRef.current) return;
 
     const buffer = inputBufferRef.current;
-
     if (!buffer) {
       queueTerminalOutput(
         "\n[CODEVISUAL] Interactive input requires browser cross-origin isolation. Restart the development server or redeploy with the Stage 3 security headers.\n"
@@ -603,45 +669,60 @@ const codeLines = useMemo(
       return;
     }
 
+    // This synchronous guard prevents a rapid double-submit from overwriting
+    // the first value before React has rendered inputRequested=false.
+    if (Atomics.load(state, 0) !== 0) return;
+    inputSubmittedRef.current = true;
     destination.set(bytes);
-    queueTerminalOutput(terminalInput + "\n");
-    flushTerminalOutput();
     Atomics.store(state, 1, bytes.length);
     Atomics.store(state, 0, 1);
     Atomics.notify(state, 0, 1);
 
+    queueTerminalOutput(terminalInput + "\n");
+    flushTerminalOutput();
+    transitionExecutionState("running");
+    activeExecutionRef.current?.watchdog?.resume();
     setInputRequested(false);
     setTerminalInput("");
     setStatus("Executing Python...");
   }
 
-  async function stopPythonExecution() {
+  function stopPythonExecution() {
+    transitionExecutionState("interrupted");
     setStatus("Stopping browser Python...");
-
     runGenerationRef.current += 1;
 
-    const pendingInput = inputBufferRef.current;
-    if (pendingInput) {
-      const inputState = new Int32Array(pendingInput, 0, 2);
+    const activeRun = activeExecutionRef.current;
+    if (activeRun?.inputBuffer) {
+      const inputState = new Int32Array(activeRun.inputBuffer, 0, 2);
       Atomics.store(inputState, 0, 2);
       Atomics.notify(inputState, 0);
     }
 
-    inputBufferRef.current = null;
-    debugControlBufferRef.current = null;
-    setInputRequested(false);
-
-    if (pythonWorkerRef.current) {
+    if (activeRun) {
+      // Settle this exact run before termination. Its timer and listeners are
+      // disposed with it, so no stale timeout can target a replacement worker.
+      activeRun.watchdog?.dispose();
+      activeRun.settle?.();
+      if (pythonWorkerRef.current === activeRun.worker) {
+        pythonWorkerRef.current = null;
+      }
+      activeRun.worker.terminate();
+    } else if (pythonWorkerRef.current) {
       pythonWorkerRef.current.terminate();
       pythonWorkerRef.current = null;
     }
 
     pythonSessionRef.current = null;
+    inputBufferRef.current = null;
+    debugControlBufferRef.current = null;
+    inputSubmittedRef.current = false;
+    setInputRequested(false);
     runLockRef.current = false;
     setDebugPaused(false);
     setRunning(false);
-    setStatus("Stopped");
-    queueTerminalOutput("\n[CODEVISUAL] Python execution stopped.\n");
+    setStatus("Stopped · runtime will reload on next run");
+    queueTerminalOutput("\n[CODEVISUAL] Python execution stopped. The next run will create a fresh worker and reload Pyodide.\n");
     flushTerminalOutput();
   }
 
@@ -664,29 +745,40 @@ const codeLines = useMemo(
       stepOut: 4
     };
     const commandCode = commands[command];
-
     if (!commandCode) return;
 
+    transitionExecutionState("running");
+    activeExecutionRef.current?.watchdog?.resume();
     const control = new Int32Array(buffer);
     Atomics.store(control, 0, commandCode);
     Atomics.notify(control, 0, 1);
-
     setDebugPaused(false);
     setStatus("Executing Python...");
   }
 
   async function runCode(debugMode = false) {
-    if (runLockRef.current) return;
+    if (runLockRef.current) {
+      setStatus("A Python program is already running. Stop it before starting another run.");
+      return;
+    }
 
     runLockRef.current = true;
     const runId = ++runGenerationRef.current;
+    const sourceCode = codeRef.current;
+    const sourceEntryFile = activeFilePathRef.current;
+    const sourceProjectFiles = projectFilesRef.current.map((file) => ({
+      path: file.path,
+      content: file.path === sourceEntryFile ? sourceCode : file.content
+    }));
 
     setIsPlaying(false);
     setRunning(true);
     setTerminalInput("");
     setInputRequested(false);
+    inputSubmittedRef.current = false;
     inputBufferRef.current = null;
     debugControlBufferRef.current = null;
+    transitionExecutionState("initializing");
     setStatus("Starting browser Python...");
     clearTerminalOutput();
 
@@ -695,7 +787,6 @@ const codeLines = useMemo(
     setCurrentStep(0);
     setTraceSearch("");
     setTraceEventFilter("all");
-
     setDebugEnabled(debugMode);
     setDebugPaused(false);
     setDebugLine(null);
@@ -706,18 +797,15 @@ const codeLines = useMemo(
 
     try {
       let worker = pythonWorkerRef.current;
-
       if (!worker) {
         worker = new Worker(
           new URL("./python.worker.ts", import.meta.url),
-          { type: "module" }
+          { type: "module", name: "codevisual-python-studio" }
         );
-
         pythonWorkerRef.current = worker;
       }
 
       setStatus("Loading browser Python runtime...");
-
       const debugControlBuffer = debugMode
         ? typeof SharedArrayBuffer !== "undefined" && window.crossOriginIsolated
           ? new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT)
@@ -734,46 +822,88 @@ const codeLines = useMemo(
 
       await new Promise<void>((resolve, reject) => {
         let settled = false;
-
-        const timeout = window.setTimeout(() => {
-          if (settled) return;
-          settled = true;
-
-          const pendingInput = inputBufferRef.current;
-          if (pendingInput) {
-            const inputState = new Int32Array(pendingInput, 0, 2);
-            Atomics.store(inputState, 0, 2);
-            Atomics.notify(inputState, 0);
-          }
-
-          inputBufferRef.current = null;
-          setInputRequested(false);
-
-          if (pythonWorkerRef.current) {
-            pythonWorkerRef.current.terminate();
-            pythonWorkerRef.current = null;
-          }
-
-          reject(
-            new Error(
-              debugMode
-                ? "The debug session exceeded 30 minutes. The worker was restarted."
-                : "Execution or workspace saving exceeded 120 seconds. The worker was restarted."
-            )
-          );
-        }, debugMode ? 30 * 60 * 1000 : 120000);
+        const activeRun: ActivePythonExecution = {
+          runId,
+          worker: worker!,
+          inputBuffer: null,
+          debugControlBuffer,
+          watchdog: null,
+          settle: null
+        };
+        activeExecutionRef.current = activeRun;
 
         const finish = (error?: Error) => {
           if (settled) return;
           settled = true;
-          window.clearTimeout(timeout);
+          activeRun.watchdog?.dispose();
+          activeRun.settle = null;
+          worker!.onmessage = null;
+          worker!.onerror = null;
+          worker!.onmessageerror = null;
+
+          if (inputBufferRef.current === activeRun.inputBuffer) {
+            inputBufferRef.current = null;
+          }
+          if (debugControlBufferRef.current === activeRun.debugControlBuffer) {
+            debugControlBufferRef.current = null;
+          }
+          if (activeExecutionRef.current === activeRun) {
+            activeExecutionRef.current = null;
+          }
 
           if (error) reject(error);
           else resolve();
         };
+        activeRun.settle = () => finish();
+
+        activeRun.watchdog = createExecutionWatchdog({
+          timeoutMs: debugMode ? 30 * 60 * 1000 : 120_000,
+          schedule: (callback, delayMs) => window.setTimeout(callback, delayMs),
+          cancel: (handle) => window.clearTimeout(handle as number),
+          now: () => window.performance.now(),
+          onTimeout: () => {
+            if (settled || runId !== runGenerationRef.current) return;
+
+            const pendingInput = activeRun.inputBuffer;
+            if (pendingInput) {
+              const inputState = new Int32Array(pendingInput, 0, 2);
+              Atomics.store(inputState, 0, 2);
+              Atomics.notify(inputState, 0);
+            }
+
+            if (inputBufferRef.current === pendingInput) inputBufferRef.current = null;
+            if (debugControlBufferRef.current === activeRun.debugControlBuffer) {
+              debugControlBufferRef.current = null;
+            }
+            setInputRequested(false);
+            inputSubmittedRef.current = false;
+
+            // Only this execution's worker may be terminated by its watchdog.
+            if (pythonWorkerRef.current === activeRun.worker) {
+              pythonWorkerRef.current = null;
+            }
+            activeRun.worker.terminate();
+            finish(new Error(
+              debugMode
+                ? "The debug session exceeded 30 minutes of active execution. The worker was restarted."
+                : "Python startup, execution or workspace saving exceeded 120 seconds of active time. The worker was restarted."
+            ));
+          }
+        });
+
+        const recoverWorker = (reason: Error) => {
+          if (pythonWorkerRef.current === activeRun.worker) {
+            pythonWorkerRef.current = null;
+          }
+          activeRun.worker.terminate();
+          finish(reason);
+        };
 
         worker!.onmessage = (event: MessageEvent) => {
-          if (runId !== runGenerationRef.current) {
+          if (
+            runId !== runGenerationRef.current ||
+            activeExecutionRef.current !== activeRun
+          ) {
             finish();
             return;
           }
@@ -787,7 +917,6 @@ const codeLines = useMemo(
                 }
               })()
             : event.data;
-
           const message = rawMessage as {
             type: string;
             value?: unknown;
@@ -797,12 +926,19 @@ const codeLines = useMemo(
           };
 
           if (message.type === "input-request") {
+            transitionExecutionState("waiting-for-input");
+            activeRun.watchdog?.pause();
+            inputSubmittedRef.current = false;
             setInputRequested(true);
             setStatus("Waiting for Python input...");
           }
 
           if (message.type === "status") {
-            setStatus(String(message.value));
+            const nextStatus = String(message.value);
+            if (/Executing Python|Preparing Python execution tracing|Saving Python workspace/i.test(nextStatus)) {
+              transitionExecutionState("running");
+            }
+            setStatus(nextStatus);
           }
 
           if (message.type === "output") {
@@ -810,16 +946,12 @@ const codeLines = useMemo(
           }
 
           if (message.type === "error") {
-            queueTerminalOutput(
-              "\n[Python error] " + String(message.value) + "\n"
-            );
+            queueTerminalOutput("\n[Python error] " + String(message.value) + "\n");
             success = false;
           }
 
           if (message.type === "workspace-warning") {
-            queueTerminalOutput(
-              "\n[CODEVISUAL WORKSPACE WARNING] " + String(message.value) + "\n"
-            );
+            queueTerminalOutput("\n[CODEVISUAL WORKSPACE WARNING] " + String(message.value) + "\n");
             flushTerminalOutput();
           }
 
@@ -827,33 +959,23 @@ const codeLines = useMemo(
             const receivedTraces = message.type === "trace-batch"
               ? message.value as TraceStep[]
               : [message.value as TraceStep];
-
             const validTraces = receivedTraces.filter(
-              (trace): trace is TraceStep =>
-                Boolean(
-                  trace &&
-                  Number.isInteger(trace.line) &&
-                  trace.line > 0 &&
-                  trace.variables &&
-                  typeof trace.variables === "object"
-                )
+              (trace): trace is TraceStep => Boolean(
+                trace &&
+                Number.isInteger(trace.line) &&
+                trace.line > 0 &&
+                trace.variables &&
+                typeof trace.variables === "object"
+              )
             );
-
             const remaining = Math.max(0, 5000 - traceCountRef.current);
             const acceptedTraces = validTraces.slice(0, remaining);
 
             if (acceptedTraces.length > 0) {
               traceCountRef.current += acceptedTraces.length;
-
               const latestTrace = acceptedTraces[acceptedTraces.length - 1];
-
-              // Trace snapshots can arrive in large bursts. Mark their UI
-              // updates as non-urgent so editor input and debugger controls
-              // remain responsive while React renders the timeline.
               startTransition(() => {
-                setSteps(previous =>
-                  [...previous, ...acceptedTraces].slice(-5000)
-                );
+                setSteps(previous => [...previous, ...acceptedTraces].slice(-5000));
                 setDebugLine(latestTrace.line);
                 setDebugVariables(latestTrace.variables);
               });
@@ -862,7 +984,6 @@ const codeLines = useMemo(
 
           if (message.type === "debug-paused") {
             const pausedTrace = message.value as TraceStep;
-
             if (
               pausedTrace &&
               Number.isInteger(pausedTrace.line) &&
@@ -870,6 +991,10 @@ const codeLines = useMemo(
               pausedTrace.variables &&
               typeof pausedTrace.variables === "object"
             ) {
+              // A human reviewing a paused frame should not consume the
+              // execution watchdog's active-computation budget.
+              transitionExecutionState("paused");
+              activeRun.watchdog?.pause();
               setDebugLine(pausedTrace.line);
               setDebugVariables(pausedTrace.variables);
               setDebugPaused(true);
@@ -880,13 +1005,11 @@ const codeLines = useMemo(
           if (message.type === "done") {
             completed = true;
             success = message.success === true;
-
+            transitionExecutionState(success ? "completed" : "error");
+            inputSubmittedRef.current = false;
             setInputRequested(false);
-            inputBufferRef.current = null;
-            debugControlBufferRef.current = null;
             setDebugPaused(false);
             flushTerminalOutput();
-
             setStatus(
               success
                 ? message.workspacePersistenceAvailable === false
@@ -896,17 +1019,8 @@ const codeLines = useMemo(
                     : "Completed · Pyodide"
                 : "Error · Pyodide"
             );
-
             finish();
           }
-        };
-
-        const recoverWorker = (reason: Error) => {
-          if (pythonWorkerRef.current === worker) {
-            pythonWorkerRef.current = null;
-          }
-          worker!.terminate();
-          finish(reason);
         };
 
         worker!.onerror = (event: ErrorEvent) => {
@@ -919,22 +1033,18 @@ const codeLines = useMemo(
         };
 
         const inputBuffer =
-          typeof SharedArrayBuffer !== "undefined" &&
-          window.crossOriginIsolated
+          typeof SharedArrayBuffer !== "undefined" && window.crossOriginIsolated
             ? new SharedArrayBuffer(8 + 64 * 1024)
             : null;
-
+        activeRun.inputBuffer = inputBuffer;
         inputBufferRef.current = inputBuffer;
 
         try {
           worker!.postMessage({
             type: "run",
-            code,
-            entryFile: activeFilePath,
-            projectFiles: projectFiles.map((file) => ({
-              path: file.path,
-              content: file.path === activeFilePath ? code : file.content
-            })),
+            code: sourceCode,
+            entryFile: sourceEntryFile,
+            projectFiles: sourceProjectFiles,
             debug: debugMode,
             inputBuffer,
             debugBuffer: debugControlBuffer,
@@ -952,27 +1062,22 @@ const codeLines = useMemo(
 
     } catch (error) {
       if (runId === runGenerationRef.current) {
-        queueTerminalOutput(
-          "\n[CODEVISUAL] " + String(error) + "\n"
-        );
-
+        transitionExecutionState("error");
+        queueTerminalOutput("\n[CODEVISUAL] " + String(error) + "\n");
         flushTerminalOutput();
         setStatus("Error · Pyodide");
       }
     } finally {
       flushTerminalOutput();
-
       if (runId === runGenerationRef.current) {
         pythonSessionRef.current = null;
         inputBufferRef.current = null;
         debugControlBufferRef.current = null;
+        inputSubmittedRef.current = false;
         setInputRequested(false);
         runLockRef.current = false;
         setRunning(false);
-
-        if (!completed && success) {
-          setStatus("Completed · Pyodide");
-        }
+        if (!completed && success) setStatus("Completed · Pyodide");
       }
     }
   }
@@ -981,6 +1086,8 @@ const codeLines = useMemo(
     if (runLockRef.current) return;
 
     setIsPlaying(false);
+    codeRef.current = starterCode;
+    activeFilePathRef.current = "main.py";
     setCode(starterCode);
     setActiveFilePath("main.py");
     updateProjectFiles([{ path: "main.py", content: starterCode }]);
@@ -993,10 +1100,11 @@ const codeLines = useMemo(
     setDebugLine(null);
     setDebugVariables({});
     setBreakpoints([]);
+    transitionExecutionState("idle");
     setStatus("Ready");
   }
   return (
-    <div className={(activePage === "studio" ? "studio studio-python-focus" : "studio") + (isNavOpen ? " cv-nav-open" : "") + (activePage === "studio" ? ` studio-view-${studioView}` : "") + (activePage === "studio" && studioMobileTab === "terminal" ? " studio-mobile-terminal" : "")}>
+    <div data-execution-state={executionState} className={(activePage === "studio" ? "studio studio-python-focus" : "studio") + (isNavOpen ? " cv-nav-open" : "") + (activePage === "studio" ? ` studio-view-${studioView}` : "") + (activePage === "studio" && studioMobileTab === "terminal" ? " studio-mobile-terminal" : "")}>
       <header className="studio-header">
   <button
     type="button"
@@ -1084,7 +1192,9 @@ const codeLines = useMemo(
           
           <div className="cv-nav-group">VISUALIZE</div>
           <button className={"cv-nav-item " + (activePage === "algorithms" ? "cv-nav-active" : "")} onClick={() => setActivePage("algorithms")}><CommandGlyph name="algorithms" /><span>Algorithm Visualizer</span></button>
+          <button className={"cv-nav-item " + (activePage === "mathematics" ? "cv-nav-active" : "")} onClick={() => setActivePage("mathematics")}><span aria-hidden="true" style={{ fontSize: "19px", width: "17px", lineHeight: 1 }}>âˆ‘</span><span>Mathematics</span></button>
           <button className={"cv-nav-item " + (activePage === "structures" ? "cv-nav-active" : "")} onClick={() => setActivePage("structures")}><CommandGlyph name="structures" /><span>Data Structures</span></button>
+          <button className={"cv-nav-item " + (activePage === "os" ? "cv-nav-active" : "")} onClick={() => setActivePage("os")}><Terminal size={17} aria-hidden="true" /><span>Operating Systems Lab</span></button>
           <button className={"cv-nav-item " + (activePage === "playground" ? "cv-nav-active" : "")} onClick={() => setActivePage("playground")}><CommandGlyph name="playground" /><span>Algorithm Playground</span></button>
           <div className="cv-nav-group">BUILD</div>
           <button className={"cv-nav-item " + (activePage === "projects" ? "cv-nav-active" : "")} onClick={() => setActivePage("projects")}><CommandGlyph name="projects" /><span>Project Builder</span></button>
@@ -1144,9 +1254,11 @@ const codeLines = useMemo(
 )}{/* CODEVISUAL_STAGE9_ACADEMY */}
         {["academy", "advanced", "learning", "challenges"].includes(activePage) && <AdvancedPythonAcademy />}{/* CODEVISUAL_STAGE10_ALGORITHM */}
         {activePage === "algorithms" && <AlgorithmVisualizer />}
+        {activePage === "mathematics" && <MathematicsVisualizer />}
 
         {/* CODEVISUAL_STAGE11_DATA_STRUCTURES */}
         {activePage === "structures" && <DataStructureVisualizer />}
+        {activePage === "os" && <OperatingSystemVisualizer />}
 
         {activePage === "projects" && <ProjectBuilder />}
       
@@ -1199,13 +1311,7 @@ const codeLines = useMemo(
       onChange={handleCodeChange}
       onSave={saveProjectNow}
       breakpoints={breakpoints}
-      onToggleBreakpoint={(line) => {
-        setBreakpoints((previous) =>
-          previous.includes(line)
-            ? previous.filter((item) => item !== line)
-            : [...previous, line].sort((a, b) => a - b)
-        );
-      }}
+      onToggleBreakpoint={toggleBreakpoint}
       activeLine={debugLine ?? activeStep?.line ?? null}
     />
   </div>
@@ -1783,7 +1889,12 @@ const codeLines = useMemo(
                 <span className="terminal-prompt">$</span>
                 CODEVISUAL Python Console
               </div>
-              <pre>{output}</pre>
+              {terminalPreview.omittedChars > 0 && (
+                <div className="cv-terminal-output-note" role="status">
+                  Earlier output is hidden in this view ({terminalPreview.omittedChars.toLocaleString()} characters). Copy output copies all captured output, up to the 1 MB execution limit.
+                </div>
+              )}
+              <pre>{terminalPreview.text}</pre>
 
               {running && inputRequested && (
                 <form className="cv-python-input" onSubmit={(event) => {
@@ -1810,7 +1921,7 @@ const codeLines = useMemo(
                 void navigator.clipboard?.writeText(output).catch(() => {
                   setStatus("Clipboard unavailable");
                 });
-              }}>Copy output</button>
+              }} title="Copy all captured output (up to 1 MB)">Copy output</button>
               <button onClick={clearTerminalOutput}>Clear output</button>
             </div>
           </div>

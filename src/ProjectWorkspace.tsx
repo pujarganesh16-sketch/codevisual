@@ -1,7 +1,15 @@
 import { memo, useCallback, useEffect, useMemo, useRef, type ReactNode } from "react";
 import { FilePlus2, FolderPlus, Download, Upload, Pencil, Trash2, FileCode2 } from "lucide-react";
+import {
+  isSafeProjectPath,
+  MAX_PROJECT_FILES,
+  MAX_PROJECT_IMPORT_FILE_BYTES,
+  parseProjectDocument,
+  serializeProjectDocument,
+  type ProjectFile,
+} from "./pythonStudioProject";
 
-export type ProjectFile = { path: string; content: string };
+export type { ProjectFile } from "./pythonStudioProject";
 type Props = {
   files: ProjectFile[];
   activePath: string;
@@ -12,29 +20,6 @@ type Props = {
   onImport: (files: ProjectFile[]) => void;
   children: ReactNode;
 };
-
-function safePath(value: string): boolean {
-  if (
-    value.length === 0 ||
-    value.length > 240 ||
-    value.startsWith("/") ||
-    value.includes("\\") ||
-    value === ".codevisual-project-manifest.json"
-  ) {
-    return false;
-  }
-
-  // Check control characters without a control-character regular expression,
-  // keeping the project compatible with the repository's ESLint rules.
-  for (let index = 0; index < value.length; index += 1) {
-    const characterCode = value.charCodeAt(index);
-    if (characterCode <= 31 || characterCode === 127) return false;
-  }
-
-  return value
-    .split("/")
-    .every((part) => part.length > 0 && part !== "." && part !== "..");
-}
 
 function pathConflicts(path: string, files: ReadonlyArray<{ path: string }>, ignoredPath?: string): boolean {
   return files.some((file) => file.path !== ignoredPath && (
@@ -104,7 +89,7 @@ export default function ProjectWorkspace({ files, activePath, onSelect, onCreate
   const renamePath = useCallback((path: string) => {
     const next = window.prompt("Rename file (you may include folders)", path)?.trim();
     if (!next || next === path) return;
-    if (!safePath(next) || pathConflicts(next, orderedPaths.map((item) => ({ path: item })), path)) {
+    if (!isSafeProjectPath(next) || pathConflicts(next, orderedPaths.map((item) => ({ path: item })), path)) {
       window.alert("Choose a valid, unique relative file path.");
       return;
     }
@@ -118,7 +103,7 @@ export default function ProjectWorkspace({ files, activePath, onSelect, onCreate
   function createFile() {
     const path = window.prompt("New project file path", "utils.py")?.trim();
     if (!path) return;
-    if (files.length >= 1000 || !safePath(path) || pathConflicts(path, files)) {
+    if (files.length >= MAX_PROJECT_FILES || !isSafeProjectPath(path) || pathConflicts(path, files)) {
       window.alert("Choose a valid, unique relative file path.");
       return;
     }
@@ -126,43 +111,33 @@ export default function ProjectWorkspace({ files, activePath, onSelect, onCreate
   }
 
   function exportProject() {
-    const payload = JSON.stringify({ format: "codevisual-project", version: 1, files }, null, 2);
-    const url = URL.createObjectURL(new Blob([payload], { type: "application/json" }));
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = "codevisual-project.json";
-    anchor.click();
-    URL.revokeObjectURL(url);
+    try {
+      const payload = serializeProjectDocument(files);
+      const url = URL.createObjectURL(new Blob([payload], { type: "application/json" }));
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = "codevisual-project.json";
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      // Some browsers resolve the download after click() returns. Delay URL
+      // revocation slightly so the generated file remains available.
+      window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
+    } catch (error) {
+      window.alert(error instanceof Error ? error.message : "Could not export this project.");
+    }
   }
 
   async function importProject(file?: File) {
     if (!file) return;
     try {
+      if (file.size > MAX_PROJECT_IMPORT_FILE_BYTES) {
+        throw new Error("Project import file exceeds the 5 MB safety limit.");
+      }
       const parsed: unknown = JSON.parse(await file.text());
-      if (!parsed || typeof parsed !== "object" || !Array.isArray((parsed as { files?: unknown }).files)) {
-        throw new Error("This is not a CODEVISUAL project file.");
-      }
-      const imported = (parsed as { files: unknown[] }).files;
-      if (imported.length < 1 || imported.length > 1000) throw new Error("A project must contain 1–1000 files.");
-      let total = 0;
-      const next: ProjectFile[] = imported.map((item) => {
-        if (!item || typeof item !== "object") throw new Error("Invalid project file entry.");
-        const entry = item as { path?: unknown; content?: unknown };
-        if (typeof entry.path !== "string" || !safePath(entry.path) || typeof entry.content !== "string") {
-          throw new Error("The project contains an invalid path or file content.");
-        }
-        total += new Blob([entry.content]).size;
-        if (total > 4 * 1024 * 1024) throw new Error("Project import exceeds the 4 MB browser-storage limit.");
-        return { path: entry.path, content: entry.content };
-      });
-      const paths = new Set(next.map((entry) => entry.path));
-      if (paths.size !== next.length) throw new Error("The project contains duplicate paths.");
-      for (const path of paths) {
-        const parts = path.split("/");
-        for (let index = 1; index < parts.length; index++) {
-          if (paths.has(parts.slice(0, index).join("/"))) throw new Error("A project file conflicts with a folder path.");
-        }
-      }
+      // Validate the complete document before changing the active workspace.
+      // A malformed or unsupported file therefore cannot replace the project.
+      const next = parseProjectDocument(parsed);
       onImport(next);
     } catch (error) {
       window.alert(error instanceof Error ? error.message : "Could not import this project.");
@@ -177,7 +152,7 @@ export default function ProjectWorkspace({ files, activePath, onSelect, onCreate
         <div className="cv-project-heading"><span>EXPLORER</span><small>{files.length} FILES</small></div>
         <div className="cv-project-actions">
           <button type="button" onClick={createFile} title="New file" aria-label="New file"><FilePlus2 size={15} /></button>
-          <button type="button" onClick={() => { const path = window.prompt("New file path (use folder/name.py)", "examples/new_file.py")?.trim(); if (path && files.length < 1000 && safePath(path) && !pathConflicts(path, files)) onCreate(path); }} title="New file in folder" aria-label="Create file in folder"><FolderPlus size={15} /></button>
+          <button type="button" onClick={() => { const path = window.prompt("New file path (use folder/name.py)", "examples/new_file.py")?.trim(); if (path && files.length < MAX_PROJECT_FILES && isSafeProjectPath(path) && !pathConflicts(path, files)) onCreate(path); }} title="New file in folder" aria-label="Create file in folder"><FolderPlus size={15} /></button>
           <button type="button" onClick={exportProject} title="Export project" aria-label="Export project"><Download size={15} /></button>
           <button type="button" onClick={() => importRef.current?.click()} title="Import project" aria-label="Import project"><Upload size={15} /></button>
           <input ref={importRef} type="file" accept="application/json,.json" hidden onChange={(event) => void importProject(event.target.files?.[0])} />

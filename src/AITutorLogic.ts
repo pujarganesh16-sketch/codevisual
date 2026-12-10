@@ -1,5 +1,5 @@
 // Shared local tutor logic. Kept separate from the interactive tutor UI so
-// lightweight CodeBot chat does not download the full tutor workspace.
+// lightweight CODEVISUAL Owned AI chat does not download the full tutor workspace.
 export type Mode = "Explain Code" | "Find Errors" | "Suggest Fixes" | "Ask About My Program";
 
 export const concepts = [
@@ -81,7 +81,7 @@ export function analyze(code: string, mode: Mode, question: string) {
     : "Type a question about your program in the question box.";
 }
 
-export function getLocalTutorReply(
+export function getOwnedCodeAnalysisReply(
   code: string,
   question: string,
   output = "",
@@ -114,11 +114,11 @@ export function getLocalTutorReply(
   }
 
   if (/^(hi|hello|hey|good morning|good afternoon|good evening|how are you)[!.\s]*$/i.test(q)) {
-    return "Hello! 👋 I'm CodeBot, your local CODEVISUAL tutor. I can explain Python concepts, walk through code in Python Code Studio, identify common coding mistakes, and help you understand algorithms and data structures. What would you like to explore?";
+    return "Hello! 👋 I'm CODEVISUAL Owned AI, your local CODEVISUAL tutor. I can explain Python concepts, walk through code in Python Code Studio, identify common coding mistakes, and help you understand algorithms and data structures. What would you like to explore?";
   }
 
   if (/what can you do|help me|help menu|capabilities|who are you/i.test(lower)) {
-    return "I'm CodeBot, the built-in CODEVISUAL learning assistant. I can:\n\n• Explain common Python concepts with examples.\n• Review the code currently open in Python Code Studio.\n• Run basic pattern-based checks for common mistakes.\n• Explain the latest Studio output or traceback when available.\n• Give learning guidance for algorithms, data structures, databases, and web development.\n\nThis version uses local rules and explanations, not a remote generative AI model. It works without an API key or internet connection.";
+    return "I'm CODEVISUAL Owned AI, the built-in CODEVISUAL learning assistant. I can:\n\n• Explain common Python concepts with examples.\n• Review the code currently open in Python Code Studio.\n• Run basic pattern-based checks for common mistakes.\n• Explain the latest Studio output or traceback when available.\n• Give learning guidance for algorithms, data structures, databases, and web development.\n\nThis version uses local rules and explanations, not a remote generative AI model. It works without an API key or internet connection.";
   }
 
   const concepts: Array<{ pattern: RegExp; title: string; answer: string }> = [

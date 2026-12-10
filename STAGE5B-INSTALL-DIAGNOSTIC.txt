@@ -1,0 +1,1142 @@
+CODEVISUAL STAGE 5B INSTALL DIAGNOSTIC
+
+===== .\src\App.tsx (65-250) =====
+65: const CourseManagement = lazy(() => import("./CourseManagement"));
+66: const StudentDashboard = lazy(() => import("./StudentDashboard"));
+67: const DataStructureVisualizer = lazy(() => import("./DataStructureVisualizer"));
+68: const AlgorithmVisualizer = lazy(() => import("./AlgorithmVisualizer"));
+69: 
+70: 
+71: const DeferredCodeHighlight = memo(function DeferredCodeHighlight({
+72:   code,
+73:   activeLine,
+74:   highlightRef,
+75: }: {
+76:   code: string;
+77:   activeLine: number | undefined;
+78:   highlightRef: { current: HTMLPreElement | null };
+79: }) {
+80:   const deferredCode = useDeferredValue(code);
+81: 
+82:   const highlightedLines = useMemo(
+83:     () =>
+84:       deferredCode.split("\n").map((line) =>
+85:         Prism.highlight(
+86:           line || " ",
+87:           Prism.languages.python,
+88:           "python"
+89:         )
+90:       ),
+91:     [deferredCode]
+92:   );
+93: 
+94:   return (
+95:     <pre ref={highlightRef} className="code-highlight" aria-hidden="true">
+96:       {highlightedLines.map((html, index) => (
+97:         <div
+98:           key={index}
+99:           className={
+100:             activeLine === index + 1
+101:               ? "highlighted-code-line"
+102:               : ""
+103:           }
+104:           dangerouslySetInnerHTML={{ __html: html }}
+105:         />
+106:       ))}
+107:     </pre>
+108:   );
+109: });
+110: function App() {
+111:   const [activePage, setActivePage] = useState('home');
+112:   const [studioView, setStudioView] = useState<"editor" | "visualizer">("editor");
+113:   const [studioMobileTab, setStudioMobileTab] = useState<"editor" | "terminal">("editor");
+114:   const [splitPercent, setSplitPercent] = useState(75);
+115:   const workspaceRef = useRef<HTMLDivElement | null>(null);
+116:   const [isNavOpen, setIsNavOpen] = useState(false);
+117: 
+118:   // CODEVISUAL STAGE 80 NAVIGATION ACCESSIBILITY
+119:   useEffect(() => {
+120:     if (!isNavOpen) return;
+121: 
+122:     const previousOverflow = document.body.style.overflow;
+123: 
+124:     const handleNavigationKey = (event: KeyboardEvent) => {
+125:       if (event.key === "Escape") {
+126:         setIsNavOpen(false);
+127:       }
+128:     };
+129: 
+130:     document.body.style.overflow = "hidden";
+131:     window.addEventListener("keydown", handleNavigationKey);
+132: 
+133:     return () => {
+134:       document.body.style.overflow = previousOverflow;
+135:       window.removeEventListener("keydown", handleNavigationKey);
+136:     };
+137:   }, [isNavOpen]);
+138:     const [code, setCode] = useState(() => {
+139:     try {
+140:       return window.localStorage.getItem("codevisual.python-studio.code.v1") ?? starterCode;
+141:     } catch {
+142:       return starterCode;
+143:     }
+144:   });
+145:   const [saveStatus, setSaveStatus] = useState("Saved");
+146: 
+147:   useEffect(() => {
+148:     const saveTimer = window.setTimeout(() => {
+149:       try {
+150:         window.localStorage.setItem("codevisual.python-studio.code.v1", code);
+151:         setSaveStatus("Saved");
+152:       } catch {
+153:         setSaveStatus("Not saved");
+154:       }
+155:     }, 450);
+156: 
+157:     return () => window.clearTimeout(saveTimer);
+158:   }, [code]);
+159:   const lineNumbersRef = useRef<HTMLDivElement | null>(null);
+160:   const highlightLayerRef = useRef<HTMLPreElement | null>(null);
+161:   const [output, setOutput] = useState("Your program output will appear here.");
+162:   const outputBufferRef = useRef<string[]>([]);
+163:   const outputFrameRef = useRef<number | null>(null);
+164:   const terminalBodyRef = useRef<HTMLDivElement | null>(null);
+165:   const terminalAtBottomRef = useRef(true);
+166: 
+167:   function flushTerminalOutput() {
+168:     if (outputBufferRef.current.length === 0) return;
+169: 
+170:     const batch = outputBufferRef.current.join("");
+171:     outputBufferRef.current = [];
+172: 
+173:     setOutput((previous) => previous + batch);
+174:   }
+175: 
+176:   function queueTerminalOutput(text: string) {
+177:     outputBufferRef.current.push(text);
+178: 
+179:     if (outputFrameRef.current === null) {
+180:       outputFrameRef.current = window.requestAnimationFrame(() => {
+181:         outputFrameRef.current = null;
+182:         flushTerminalOutput();
+183:       });
+184:     }
+185:   }
+186: 
+187:   function clearTerminalOutput() {
+188:     outputBufferRef.current = [];
+189: 
+190:     if (outputFrameRef.current !== null) {
+191:       window.cancelAnimationFrame(outputFrameRef.current);
+192:       outputFrameRef.current = null;
+193:     }
+194: 
+195:     setOutput("");
+196:   }
+197: 
+198:   useEffect(() => {
+199:     return () => {
+200:       if (outputFrameRef.current !== null) {
+201:         window.cancelAnimationFrame(outputFrameRef.current);
+202:       }
+203:       outputBufferRef.current = [];
+204:     };
+205:   }, []);
+206: 
+207:   useEffect(() => {
+208:     const terminal = terminalBodyRef.current;
+209: 
+210:     if (terminal && terminalAtBottomRef.current) {
+211:       terminal.scrollTop = terminal.scrollHeight;
+212:     }
+213:   }, [output]);
+214: 
+215:   const [status, setStatus] = useState("Ready");
+216:   const [running, setRunning] = useState(false);
+217:   const [terminalInput, setTerminalInput] = useState("");
+218:   const pythonSessionRef = useRef<string | null>(null);
+219:   // CODEVISUAL_STAGE62_PERFORMANCE_GUARD
+220:   const runLockRef = useRef(false);
+221:   const runGenerationRef = useRef(0);
+222:   const [steps, setSteps] = useState<TraceStep[]>([]);
+223:   const traceCountRef = useRef(0);
+224:   const [currentStep, setCurrentStep] = useState(0);
+225: 
+226:   const activeStep = steps[currentStep];
+227:   const codeLines = useMemo(() => code.split("\n"), [code]);
+228:   const [isPlaying, setIsPlaying] = useState(false);
+229:   const [playbackSpeed, setPlaybackSpeed] = useState(900);
+230: 
+231:   useEffect(() => {
+232:     if (!isPlaying || steps.length === 0) return;
+233: 
+234:     const timer = window.setInterval(() => {
+235:       setCurrentStep((step) => {
+236:         if (step >= steps.length - 1) {
+237:           setIsPlaying(false);
+238:           return step;
+239:         }
+240:         return step + 1;
+241:       });
+242:     }, playbackSpeed);
+243: 
+244:     return () => window.clearInterval(timer);
+245:   }, [isPlaying, playbackSpeed, steps.length]);
+246: 
+247:   const activeLineText = activeStep
+248:     ? (codeLines[activeStep.line - 1] || "").trim()
+249:     : "";
+250: 
+
+===== .\src\App.tsx (377-533) =====
+377:   async function runCode() {
+378:     if (runLockRef.current) return;
+379: 
+380:     runLockRef.current = true;
+381:     const runId = ++runGenerationRef.current;
+382: 
+383:     setIsPlaying(false);
+384:     setRunning(true);
+385:     setTerminalInput("");
+386:     setStatus("Starting CPython...");
+387:     clearTerminalOutput();
+388:     traceCountRef.current = 0;
+389:     setSteps([]);
+390:     setCurrentStep(0);
+391: 
+392:     let completed = false;
+393:     let activeReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+394: 
+395:     try {
+396:       const response = await fetch("/api/python/run", {
+397:         method: "POST",
+398:         headers: { "Content-Type": "application/json" },
+399:         body: JSON.stringify({ code, timeoutMs: 30000 })
+400:       });
+401: 
+402:       const result = await response.json();
+403:       if (!response.ok) throw new Error(result.error || "Python start failed.");
+404: 
+405:       if (runId !== runGenerationRef.current) return;
+406: 
+407:       const sessionId = String(result.sessionId);
+408:       if (!sessionId || sessionId === "undefined") {
+409:         throw new Error("Python server returned no session ID.");
+410:       }
+411: 
+412:       pythonSessionRef.current = sessionId;
+413:       setStatus("Running · CPython");
+414: 
+415:       const stream = await fetch(`/api/python/events/${sessionId}`);
+416:       if (!stream.ok || !stream.body) {
+417:         throw new Error("Python output stream unavailable.");
+418:       }
+419: 
+420:       activeReader = stream.body.getReader();
+421:       const decoder = new TextDecoder();
+422:       let buffer = "";
+423: 
+424:       while (true) {
+425:         const part = await activeReader.read();
+426:         if (part.done) break;
+427:         if (runId !== runGenerationRef.current) break;
+428: 
+429:         buffer += decoder.decode(part.value, { stream: true });
+430:         const messages = buffer.split(/\r?\n\r?\n/);
+431:         buffer = messages.pop() || "";
+432: 
+433:         for (const message of messages) {
+434:           const line = message.split(/\r?\n/).find(x => x.startsWith("data:"));
+435:           if (!line) continue;
+436: 
+437:           const event = JSON.parse(line.slice(5).trimStart()) as {
+438:             type: string;
+439:             value: unknown;
+440:           };
+441: 
+442:           if (event.type === "trace") {
+443:             const trace = event.value as {
+444:               line: number;
+445:               variables: Record<string, string>;
+446:               step?: number;
+447:               function?: string;
+448:               kind?: "line" | "call" | "return" | "exception";
+449:               changed?: Record<string, { before: string | null; after: string }>;
+450:               returnValue?: string;
+451:               exceptionType?: string;
+452:               exceptionMessage?: string;
+453:               branch?: "condition-true" | "condition-false";
+454:             };
+455: 
+456:             if (
+457:               Number.isInteger(trace.line) &&
+458:               trace.line > 0 &&
+459:               trace.variables &&
+460:               typeof trace.variables === "object"
+461:             ) {
+462:               traceCountRef.current = Math.min(
+463:                 traceCountRef.current + 1,
+464:                 5000
+465:               );
+466: 
+467:               const traceStep: TraceStep = {
+468:                 line: trace.line,
+469:                 variables: trace.variables,
+470:                 kind: trace.kind || "line",
+471:                 function: trace.function,
+472:                 changed: trace.changed,
+473:                 returnValue: trace.returnValue,
+474:                 exceptionType: trace.exceptionType,
+475:                 exceptionMessage: trace.exceptionMessage,
+476:                 branch: trace.branch
+477:               };
+478: 
+479:               // Collect real execution snapshots without moving
+480:               // the currently selected visualizer step.
+481:               setSteps(previous => [...previous, traceStep].slice(-5000));
+482:             }
+483:           } else if (event.type === "stdout" || event.type === "stderr") {
+484:             queueTerminalOutput(String(event.value));
+485:           } else if (event.type === "error") {
+486:             queueTerminalOutput("\n[Python error] " + String(event.value) + "\n");
+487:           } else if (event.type === "exit") {
+488:             const exit = event.value as {
+489:               code: number | null;
+490:               signal: string | null;
+491:             };
+492: 
+493:             completed = true;
+494:             flushTerminalOutput();
+495:             setStatus(exit.code === 0 ? "Completed · CPython" :
+496:               exit.signal ? "Stopped · CPython" : "Error · CPython");
+497:           }
+498:         }
+499: 
+500:         if (completed) break;
+501:       }
+502: 
+503:       flushTerminalOutput();
+504:       if (!completed && runId === runGenerationRef.current) {
+505:         throw new Error("Python stream ended unexpectedly.");
+506:       }
+507:     } catch (error) {
+508:       if (runId === runGenerationRef.current) {
+509:         queueTerminalOutput("\n[CODEVISUAL] " + String(error) + "\n");
+510:         flushTerminalOutput();
+511:         setStatus("Error · CPython");
+512:       }
+513:     } finally {
+514:       if (activeReader) {
+515:         await activeReader.cancel().catch(() => undefined);
+516:         activeReader.releaseLock();
+517:       }
+518: 
+519:       const unfinishedSession = pythonSessionRef.current;
+520: 
+521:       if (!completed && unfinishedSession) {
+522:         await fetch(`/api/python/stop/${unfinishedSession}`, {
+523:           method: "POST"
+524:         }).catch(() => undefined);
+525:       }
+526: 
+527:       if (runId === runGenerationRef.current) {
+528:         pythonSessionRef.current = null;
+529:         runLockRef.current = false;
+530:         setRunning(false);
+531:       }
+532:     }
+533:   }
+
+===== .\src\App.tsx (700-780) =====
+700:       {activePage === "debugging" && <DebuggingCenter />}
+701:       {activePage === "playground" && <AlgorithmPlayground />}
+702: 
+703:       {activePage === "database" && <DatabaseStudio />}
+704:       {activePage === "web" && <WebDevelopmentAcademy />}
+705:       
+706:       {activePage === "settings" && <PersonalizationSettings />}
+707:       {activePage === "release" && <ReleaseCenter />}
+708: {activePage === "progress" && <AccountProgress />}
+709: {activePage === "history" && <CodeExecutionHistory />}
+710:       {activePage === "review" && <CodeReviewCenter />}
+711:       {activePage === "interview" && <InterviewPrep />}
+712:       {activePage === "portfolio" && <Portfolio />}
+713:           {activePage === "courses" && <CourseManagement />}
+714:           {activePage === "students" && <StudentDashboard />}
+715:       
+716: 
+717:         {activePage === "studio" && (
+718: <>
+719: <div className="studio-mobile-tabs" role="tablist" aria-label="Python Studio panels">
+720:           <button type="button" role="tab" aria-selected={studioMobileTab === "editor"} className={studioMobileTab === "editor" ? "active" : ""} onClick={() => setStudioMobileTab("editor")}>Editor</button>
+721:           <button type="button" role="tab" aria-selected={studioMobileTab === "terminal"} className={studioMobileTab === "terminal" ? "active" : ""} onClick={() => setStudioMobileTab("terminal")}>Terminal</button>
+722:         </div>
+723:         <section className="workspace" ref={workspaceRef} style={{ "--studio-editor-width": `${splitPercent}%` } as import("react").CSSProperties}>
+724:           <div className="editor-panel">
+725:             <div className="panel-header">
+726:               <div className="panel-title">
+727:                 <FileCode size={17} />
+728:                 <span>main.py</span>
+729:               </div>
+730:               <span className="language-tag">PYTHON</span>
+731:             </div>
+732: 
+733:            
+734: <div className="editor-body">
+735:   <div className="line-numbers" ref={lineNumbersRef}>
+736:     {codeLines.map((_, index) => (
+737:       <div
+738:         key={index}
+739:         className={
+740:           activeStep?.line === index + 1
+741:             ? "active-line-number"
+742:             : ""
+743:         }
+744:       >
+745:         {index + 1}
+746:       </div>
+747:     ))}
+748:   </div>
+749: 
+750:   <div className="code-editor-wrapper">
+751:     <DeferredCodeHighlight code={code} activeLine={activeStep?.line} highlightRef={highlightLayerRef} />
+752: 
+753:     <textarea
+754:       className="code-editor"
+755:       onScroll={(event) => {
+756:         const editor = event.currentTarget;
+757: 
+758:         if (lineNumbersRef.current) {
+759:           lineNumbersRef.current.style.transform =
+760:             `translateY(${-editor.scrollTop}px)`;
+761:         }
+762: 
+763:         if (highlightLayerRef.current) {
+764:           highlightLayerRef.current.style.transform =
+765:             `translate(${-editor.scrollLeft}px, ${-editor.scrollTop}px)`;
+766:         }
+767:       }}
+768:       value={code}
+769:       onChange={(event) => setCode(event.target.value)}
+770:       onKeyDown={(event) => {
+771:         const textarea = event.currentTarget;
+772:         const start = textarea.selectionStart;
+773:         const end = textarea.selectionEnd;
+774: 
+775:         if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+776:           event.preventDefault();
+777:           try {
+778:             window.localStorage.setItem("codevisual.python-studio.code.v1", code);
+779:             setSaveStatus("Saved");
+780:           } catch {
+
+===== .\src\App.tsx (1145-1190) =====
+1145:                 });
+1146:               }}>Copy output</button>
+1147:               <button onClick={clearTerminalOutput}>Clear output</button>
+1148:             </div>
+1149:           </div>
+1150:         </section>
+1151: 
+1152:         <div className="action-bar">
+1153:           <div className="action-hint">
+1154:             <span className="ready-dot" />
+1155:             {steps.length > 0
+1156:               ? `${steps.length} execution steps captured`
+1157:               : "Ready to experiment?"}
+1158:           </div>
+1159: 
+1160:           <div className="action-buttons">
+1161:             <button type="button" className="studio-visualizer-launch" onClick={() => setStudioView("visualizer")}>
+1162:               <Eye size={16} /> Live Visualizer
+1163:               {steps.length > 0 && <span className="studio-trace-count">{steps.length}</span>}
+1164:             </button>
+1165:             <button className="reset-button" onClick={resetCode} disabled={running}>
+1166:               <RotateCcw size={16} />
+1167:               Reset code
+1168:             </button>
+1169: 
+1170:             <button
+1171:               className="run-button"
+1172:               onClick={runCode}
+1173:               disabled={running}
+1174:             >
+1175:               <Play size={16} fill="currentColor" />
+1176:               {running ? "Running..." : "Run Code"}
+1177:             </button>
+1178:           </div>
+1179:         </div>
+1180: 
+1181:         <div className="next-step-card">
+1182:           <Sparkles size={20} />
+1183:           <div>
+1184:             <h3>Python execution visualizer</h3>
+1185:             <p>Run your code and explore its execution trace one step at a time.</p>
+1186:           </div>
+1187:         </div>
+1188:       
+1189: </>
+1190: )}
+
+===== EDITOR CSS SELECTORS =====
+
+  src\App.css:301:}
+  src\App.css:302:
+> src\App.css:303:.editor-body {
+  src\App.css:304:  display: flex;
+  src\App.css:305:  height: 430px;
+  src\App.css:306:  overflow: auto;
+  src\App.css:307:  padding: 15px 0;
+  src\App.css:308:  background: #0d111d;
+  src\App.css:309:}
+  src\App.css:310:
+> src\App.css:311:.line-numbers {
+  src\App.css:312:  min-width: 42px;
+  src\App.css:313:  padding: 0 12px;
+  src\App.css:314:  color: #596178;
+  src\App.css:315:  text-align: right;
+  src\App.css:316:  font: 12px/22px Consolas, monospace;
+  src\App.css:568:
+  src\App.css:569:.action-hint,
+> src\App.css:570:.action-buttons {
+  src\App.css:571:  display: flex;
+  src\App.css:572:  align-items: center;
+  src\App.css:573:  gap: 12px;
+  src\App.css:574:}
+  src\App.css:575:
+  src\App.css:586:}
+  src\App.css:587:
+> src\App.css:588:.action-buttons button {
+  src\App.css:589:  display: flex;
+  src\App.css:590:  align-items: center;
+  src\App.css:591:  gap: 8px;
+  src\App.css:592:  padding: 10px 14px;
+  src\App.css:593:  border: 0;
+  src\App.css:597:}
+  src\App.css:598:
+> src\App.css:599:.run-button {
+  src\App.css:600:  color: white;
+  src\App.css:601:  background: linear-gradient(100deg, #8963f1, #6b78e9);
+  src\App.css:602:}
+  src\App.css:603:
+> src\App.css:604:.run-button:disabled {
+  src\App.css:605:  cursor: wait;
+  src\App.css:606:  opacity: 0.6;
+  src\App.css:607:}
+  src\App.css:608:
+  src\App.css:609:.next-step-card {
+  src\App.css:669:  }
+  src\App.css:670:
+> src\App.css:671:  .action-buttons {
+  src\App.css:672:    width: 100%;
+  src\App.css:673:  }
+  src\App.css:674:
+> src\App.css:675:  .action-buttons button {
+  src\App.css:676:    flex: 1;
+  src\App.css:677:    justify-content: center;
+  src\App.css:678:  }
+  src\App.css:679:}
+  src\App.css:680:
+  src\App.css:730:/* LIVE PYTHON LINE HIGHLIGHTING */
+  src\App.css:731:
+> src\App.css:732:.code-editor-wrapper {
+  src\App.css:733:  position: relative;
+  src\App.css:734:  flex: 1;
+  src\App.css:735:  min-width: 0;
+  src\App.css:736:  height: 100%;
+  src\App.css:737:  overflow: hidden;
+  src\App.css:761:}
+  src\App.css:762:
+> src\App.css:763:.code-editor-wrapper .code-editor {
+  src\App.css:764:  position: absolute;
+  src\App.css:765:  inset: 0;
+  src\App.css:766:  width: 100%;
+  src\App.css:767:  height: 100%;
+  src\App.css:768:  margin: 0;
+  src\App.css:783:}
+  src\App.css:784:
+> src\App.css:785:.code-editor-wrapper .code-editor {
+  src\App.css:786:  z-index: 1;
+  src\App.css:787:  color: transparent !important;
+  src\App.css:788:  -webkit-text-fill-color: transparent;
+  src\App.css:789:  background: transparent;
+  src\App.css:790:  caret-color: white;
+  src\App.css:791:}
+  src\App.css:792:
+> src\App.css:793:.code-editor-wrapper .code-editor::selection {
+  src\App.css:794:  background: rgba(140, 120, 255, 0.35);
+  src\App.css:795:}
+  src\App.css:796:
+  src\App.css:797:
+  src\App.css:798:
+  src\App.css:3459:}
+  src\App.css:3460:
+> src\App.css:3461:.challenge-run-button {
+  src\App.css:3462:  color: white;
+  src\App.css:3463:  background: #6846c7;
+  src\App.css:3464:  border: 1px solid #8065d5;
+  src\App.css:3465:}
+  src\App.css:3466:
+> src\App.css:3467:.challenge-run-button:disabled {
+  src\App.css:3468:  opacity: 0.6;
+  src\App.css:3469:  cursor: wait;
+  src\App.css:3470:}
+  src\App.css:3471:
+  src\App.css:3472:.challenge-hint-button {
+  src\App.css:3979:}
+  src\App.css:3980:
+> src\App.css:3981:.challenge-run-button {
+  src\App.css:3982:  color: white;
+  src\App.css:3983:  background: #6846c7;
+  src\App.css:3984:  border: 1px solid #8065d5;
+  src\App.css:3985:}
+  src\App.css:3986:
+> src\App.css:3987:.challenge-run-button:disabled {
+  src\App.css:3988:  opacity: 0.6;
+  src\App.css:3989:  cursor: wait;
+  src\App.css:3990:}
+  src\App.css:3991:
+  src\App.css:3992:.challenge-hint-button {
+  src\App.css:4499:}
+  src\App.css:4500:
+> src\App.css:4501:.challenge-run-button {
+  src\App.css:4502:  color: white;
+  src\App.css:4503:  background: #6846c7;
+  src\App.css:4504:  border: 1px solid #8065d5;
+  src\App.css:4505:}
+  src\App.css:4506:
+> src\App.css:4507:.challenge-run-button:disabled {
+  src\App.css:4508:  opacity: 0.6;
+  src\App.css:4509:  cursor: wait;
+  src\App.css:4510:}
+  src\App.css:4511:
+  src\App.css:4512:.challenge-hint-button {
+  src\App.css:8272:}
+  src\App.css:8273:
+> src\App.css:8274:.workspace .editor-body {
+  src\App.css:8275:  min-height: 340px;
+  src\App.css:8276:  background: rgba(5, 10, 20, 0.55);
+  src\App.css:8277:}
+  src\App.css:8278:
+> src\App.css:8279:.workspace .line-numbers {
+  src\App.css:8280:  min-width: 45px;
+  src\App.css:8281:  padding: 16px 9px;
+  src\App.css:8282:  color: #64748b;
+  src\App.css:8283:  background: rgba(255, 255, 255, 0.018);
+  src\App.css:8284:  border-right: 1px solid rgba(148, 163, 184, 0.10);
+  src\App.css:8287:}
+  src\App.css:8288:
+> src\App.css:8289:.workspace .code-editor-wrapper {
+  src\App.css:8290:  min-width: 0;
+  src\App.css:8291:  background: transparent;
+  src\App.css:8292:}
+  src\App.css:8293:
+  src\App.css:8294:.workspace .code-editor {
+  src\App.css:8449:}
+  src\App.css:8450:
+> src\App.css:8451:.workspace .action-buttons {
+  src\App.css:8452:  display: flex;
+  src\App.css:8453:  align-items: center;
+  src\App.css:8454:  flex-wrap: wrap;
+  src\App.css:8455:  gap: 10px;
+  src\App.css:8456:}
+  src\App.css:8457:
+> src\App.css:8458:.workspace .action-buttons button {
+  src\App.css:8459:  min-height: 42px;
+  src\App.css:8460:  border-radius: 10px;
+  src\App.css:8461:  padding: 10px 17px;
+  src\App.css:8462:  font-weight: 700;
+  src\App.css:8463:  transition: border-color 160ms ease, background 160ms ease, box-shadow 160ms ease;
+  src\App.css:8464:}
+  src\App.css:8465:
+> src\App.css:8466:.workspace .run-button {
+  src\App.css:8467:  border: 1px solid rgba(139, 126, 255, 0.55);
+  src\App.css:8468:  background: linear-gradient(135deg, #7558e8, #5942c5);
+  src\App.css:8469:  color: white;
+  src\App.css:8470:  box-shadow: 0 7px 20px rgba(105, 78, 220, 0.20);
+  src\App.css:8471:}
+  src\App.css:8472:
+> src\App.css:8473:.workspace .run-button:hover:not(:disabled) {
+  src\App.css:8474:  background: linear-gradient(135deg, #856cf2, #6951d8);
+  src\App.css:8475:  box-shadow: 0 9px 25px rgba(105, 78, 220, 0.30);
+  src\App.css:8476:}
+  src\App.css:8477:
+> src\App.css:8478:.workspace .run-button:disabled {
+  src\App.css:8479:  opacity: 0.65;
+  src\App.css:8480:  cursor: wait;
+  src\App.css:8481:}
+  src\App.css:8482:
+  src\App.css:8483:.workspace .reset-button {
+  src\App.css:8492:}
+  src\App.css:8493:
+> src\App.css:8494:.workspace .action-buttons button:focus-visible,
+  src\App.css:8495:.workspace .step-controls button:focus-visible,
+  src\App.css:8496:.workspace .terminal-footer button:focus-visible {
+  src\App.css:8497:  outline: 2px solid #a78bfa;
+  src\App.css:8498:  outline-offset: 3px;
+  src\App.css:8499:}
+  src\App.css:8528:@media (max-width: 600px) {
+  src\App.css:8529:  .workspace .action-bar,
+> src\App.css:8530:  .workspace .action-buttons {
+  src\App.css:8531:    width: 100%;
+  src\App.css:8532:  }
+  src\App.css:8533:
+> src\App.css:8534:  .workspace .action-buttons button {
+  src\App.css:8535:    flex: 1;
+  src\App.css:8536:  }
+  src\App.css:8537:
+  src\App.css:8538:  .workspace .panel-header {
+  src\App.css:8539:    padding: 11px 12px;
+  src\App.css:9498:}
+  src\App.css:9499:
+> src\App.css:9500:.studio .editor-body {
+  src\App.css:9501:  height: clamp(390px, 58vh, 720px);
+  src\App.css:9502:  min-height: 340px;
+  src\App.css:9503:  overflow: auto;
+  src\App.css:9504:  background: #0b101b;
+  src\App.css:9505:  scrollbar-color: #35415b #0b101b;
+  src\App.css:9506:}
+  src\App.css:9507:
+> src\App.css:9508:.studio .line-numbers {
+  src\App.css:9509:  min-width: 48px;
+  src\App.css:9510:  padding: 16px 10px;
+  src\App.css:9511:  color: #64718a;
+  src\App.css:9512:  background: rgba(255, 255, 255, .018);
+  src\App.css:9513:  border-right: 1px solid rgba(151, 170, 211, .1);
+  src\App.css:9521:}
+  src\App.css:9522:
+> src\App.css:9523:.studio .code-editor-wrapper {
+  src\App.css:9524:  position: relative;
+  src\App.css:9525:  min-width: 0;
+  src\App.css:9526:  flex: 1;
+  src\App.css:9527:  overflow: hidden;
+  src\App.css:9528:  background: transparent;
+  src\App.css:9721:}
+  src\App.css:9722:
+> src\App.css:9723:.studio .action-buttons button,
+  src\App.css:9724:.studio .action-bar button {
+  src\App.css:9725:  border-radius: 9px;
+  src\App.css:9726:}
+  src\App.css:9727:
+  src\App.css:9728:.studio button:focus-visible,
+  src\App.css:9775:  }
+  src\App.css:9776:
+> src\App.css:9777:  .studio .editor-body {
+  src\App.css:9778:    height: 420px;
+  src\App.css:9779:    min-height: 300px;
+  src\App.css:9780:  }
+  src\App.css:9781:
+  src\App.css:9782:  .studio .visualizer-body {
+  src\App.css:9795:  }
+  src\App.css:9796:
+> src\App.css:9797:  .studio .action-buttons {
+  src\App.css:9798:    flex-wrap: wrap;
+  src\App.css:9799:  }
+  src\App.css:9800:}
+  src\App.css:9801:
+  src\App.css:9802:@media (max-width: 420px) {
+  src\App.css:9805:  }
+  src\App.css:9806:
+> src\App.css:9807:  .studio .editor-body {
+  src\App.css:9808:    height: 360px;
+  src\App.css:9809:  }
+  src\App.css:9810:
+> src\App.css:9811:  .studio .line-numbers {
+  src\App.css:9812:    min-width: 38px;
+  src\App.css:9813:    padding-left: 6px;
+  src\App.css:9814:    padding-right: 7px;
+  src\App.css:9815:  }
+  src\App.css:9816:
+  src\App.css:10014:/* CODEVISUAL_STAGE61_WORKSPACE_ALIGNMENT */
+  src\App.css:10015:
+> src\App.css:10016:.workspace .editor-body {
+  src\App.css:10017:  display: flex;
+  src\App.css:10018:  align-items: stretch;
+  src\App.css:10019:  min-width: 0;
+  src\App.css:10020:  overflow: hidden;
+  src\App.css:10021:  padding: 0;
+  src\App.css:10023:}
+  src\App.css:10024:
+> src\App.css:10025:.workspace .editor-body .line-numbers {
+  src\App.css:10026:  box-sizing: border-box;
+  src\App.css:10027:  flex: 0 0 58px;
+  src\App.css:10028:  min-width: 58px;
+  src\App.css:10029:  height: max-content;
+  src\App.css:10030:  min-height: 100%;
+  src\App.css:10043:}
+  src\App.css:10044:
+> src\App.css:10045:.workspace .editor-body .line-numbers > div {
+  src\App.css:10046:  box-sizing: border-box;
+  src\App.css:10047:  height: 23.4px;
+  src\App.css:10048:  min-height: 23.4px;
+  src\App.css:10049:  margin: 0;
+  src\App.css:10050:  padding: 0;
+  src\App.css:10052:}
+  src\App.css:10053:
+> src\App.css:10054:.workspace .editor-body .code-editor-wrapper {
+  src\App.css:10055:  position: relative;
+  src\App.css:10056:  flex: 1 1 0;
+  src\App.css:10057:  min-width: 0;
+  src\App.css:10058:  height: 100%;
+  src\App.css:10059:  overflow: hidden;
+  src\App.css:10060:}
+  src\App.css:10061:
+> src\App.css:10062:.workspace .editor-body .code-editor-wrapper .code-editor {
+  src\App.css:10063:  position: absolute;
+  src\App.css:10064:  inset: 0;
+  src\App.css:10065:  box-sizing: border-box;
+  src\App.css:10066:  display: block;
+  src\App.css:10067:  width: 100%;
+  src\App.css:10086:}
+  src\App.css:10087:
+> src\App.css:10088:.workspace .editor-body .code-editor-wrapper .code-highlight {
+  src\App.css:10089:  position: absolute;
+  src\App.css:10090:  top: 0;
+  src\App.css:10091:  left: 0;
+  src\App.css:10092:  right: auto;
+  src\App.css:10093:  bottom: auto;
+  src\App.css:10111:}
+  src\App.css:10112:
+> src\App.css:10113:.workspace .editor-body .code-editor-wrapper .code-highlight > div {
+  src\App.css:10114:  box-sizing: border-box;
+  src\App.css:10115:  height: 23.4px;
+  src\App.css:10116:  min-height: 23.4px;
+  src\App.css:10117:  margin: 0;
+  src\App.css:10118:  padding-top: 0;
+  src\App.css:10122:}
+  src\App.css:10123:
+> src\App.css:10124:.workspace .editor-body .code-editor-wrapper .code-highlight .highlighted-code-line {
+  src\App.css:10125:  height: 23.4px;
+  src\App.css:10126:  min-height: 23.4px;
+  src\App.css:10127:  margin-left: -12px;
+  src\App.css:10128:  padding-left: 9px;
+  src\App.css:10129:  border-left: 3px solid #a78bfa;
+  src\App.css:10132:
+  src\App.css:10133:@media (max-width: 420px) {
+> src\App.css:10134:  .workspace .editor-body .line-numbers {
+  src\App.css:10135:    flex-basis: 48px;
+  src\App.css:10136:    min-width: 48px;
+  src\App.css:10137:    padding-left: 7px;
+  src\App.css:10138:    padding-right: 7px;
+  src\App.css:10139:  }
+  src\App.css:10140:
+> src\App.css:10141:  .workspace .editor-body .code-editor-wrapper .code-editor {
+  src\App.css:10142:    padding-left: 10px;
+  src\App.css:10143:    padding-right: 10px;
+  src\App.css:10144:  }
+  src\App.css:10145:
+> src\App.css:10146:  .workspace .editor-body .code-editor-wrapper .code-highlight {
+  src\App.css:10147:    padding-left: 10px;
+  src\App.css:10148:    padding-right: 10px;
+  src\App.css:10149:  }
+  src\App.css:10150:}
+  src\App.css:10151:
+  src\App.css:11026:  }
+  src\App.css:11027:
+> src\App.css:11028:  .studio .editor-body {
+  src\App.css:11029:    height: clamp(320px, 55vh, 580px);
+  src\App.css:11030:    min-height: 300px;
+  src\App.css:11031:  }
+  src\App.css:11032:
+  src\App.css:11033:  .studio .workspace .output-panel .terminal-body {
+  src\App.css:11046:  }
+  src\App.css:11047:
+> src\App.css:11048:  .studio .editor-body {
+  src\App.css:11049:    height: 390px;
+  src\App.css:11050:    min-height: 280px;
+  src\App.css:11051:  }
+  src\App.css:11052:
+  src\App.css:11053:  .studio .studio-save-status {
+  src\App.css:11101:}
+  src\App.css:11102:
+> src\App.css:11103:.studio .workspace .editor-body {
+  src\App.css:11104:  flex: 1 1 auto;
+  src\App.css:11105:  height: auto !important;
+  src\App.css:11106:  min-height: 0 !important;
+  src\App.css:11107:  overflow: auto;
+  src\App.css:11108:}
+  src\App.css:11145:  }
+  src\App.css:11146:
+> src\App.css:11147:  .studio .workspace .editor-body {
+  src\App.css:11148:    height: clamp(320px, 55vh, 580px) !important;
+  src\App.css:11149:    min-height: 300px !important;
+  src\App.css:11150:    flex: none;
+  src\App.css:11151:  }
+  src\App.css:11152:
+  src\App.css:11216:/* Editor uses all available panel height */
+  src\App.css:11217:
+> src\App.css:11218:.studio .workspace > .editor-panel > .editor-body {
+  src\App.css:11219:  flex: 1 1 auto;
+  src\App.css:11220:  min-height: 0 !important;
+  src\App.css:11221:  height: auto !important;
+  src\App.css:11222:  overflow: auto;
+  src\App.css:11223:}
+  src\App.css:11225:/* Larger synchronized editor typography */
+  src\App.css:11226:
+> src\App.css:11227:.studio .workspace .editor-body .line-numbers {
+  src\App.css:11228:  box-sizing: border-box;
+  src\App.css:11229:  flex: 0 0 64px;
+  src\App.css:11230:  min-width: 64px;
+  src\App.css:11231:  padding: 16px 10px;
+  src\App.css:11232:  font-family: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+  src\App.css:11239:}
+  src\App.css:11240:
+> src\App.css:11241:.studio .workspace .editor-body .line-numbers > div {
+  src\App.css:11242:  box-sizing: border-box;
+  src\App.css:11243:  height: 28.8px;
+  src\App.css:11244:  min-height: 28.8px;
+  src\App.css:11245:  margin: 0;
+  src\App.css:11246:  padding: 0;
+  src\App.css:11248:}
+  src\App.css:11249:
+> src\App.css:11250:.studio .workspace .editor-body .code-editor-wrapper .code-editor {
+  src\App.css:11251:  font-family: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+  src\App.css:11252:  font-size: 16px;
+  src\App.css:11253:  line-height: 28.8px;
+  src\App.css:11254:  letter-spacing: 0;
+  src\App.css:11255:  padding: 16px 12px;
+  src\App.css:11261:}
+  src\App.css:11262:
+> src\App.css:11263:.studio .workspace .editor-body .code-editor-wrapper .code-highlight {
+  src\App.css:11264:  font-family: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+  src\App.css:11265:  font-size: 16px;
+  src\App.css:11266:  line-height: 28.8px;
+  src\App.css:11267:  letter-spacing: 0;
+  src\App.css:11268:  padding: 16px 12px;
+  src\App.css:11272:}
+  src\App.css:11273:
+> src\App.css:11274:.studio .workspace .editor-body .code-editor-wrapper .code-highlight > div {
+  src\App.css:11275:  box-sizing: border-box;
+  src\App.css:11276:  height: 28.8px;
+  src\App.css:11277:  min-height: 28.8px;
+  src\App.css:11278:  margin: 0;
+  src\App.css:11279:  padding-top: 0;
+  src\App.css:11283:}
+  src\App.css:11284:
+> src\App.css:11285:.studio .workspace .editor-body .code-editor-wrapper .code-highlight .highlighted-code-line {
+  src\App.css:11286:  height: 28.8px;
+  src\App.css:11287:  min-height: 28.8px;
+  src\App.css:11288:  line-height: 28.8px;
+  src\App.css:11289:}
+  src\App.css:11290:
+  src\App.css:11310:/* Prevent editor transitions and animation flicker */
+  src\App.css:11311:
+> src\App.css:11312:.studio .workspace .editor-body,
+  src\App.css:11313:.studio .workspace .code-editor,
+  src\App.css:11314:.studio .workspace .code-highlight,
+> src\App.css:11315:.studio .workspace .line-numbers {
+  src\App.css:11316:  scroll-behavior: auto;
+  src\App.css:11317:  transition: none;
+  src\App.css:11318:  animation: none;
+  src\App.css:11319:}
+  src\App.css:11320:
+  src\App.css:11340:  }
+  src\App.css:11341:
+> src\App.css:11342:  .studio .workspace > .editor-panel > .editor-body {
+  src\App.css:11343:    height: clamp(380px, 60vh, 680px) !important;
+  src\App.css:11344:    min-height: 340px !important;
+  src\App.css:11345:    flex: none;
+  src\App.css:11346:  }
+  src\App.css:11347:
+  src\App.css:11360:
+  src\App.css:11361:@media (max-width: 420px) {
+> src\App.css:11362:  .studio .workspace .editor-body .line-numbers {
+  src\App.css:11363:    flex-basis: 50px;
+  src\App.css:11364:    min-width: 50px;
+  src\App.css:11365:    font-size: 13px;
+  src\App.css:11366:  }
+  src\App.css:11367:
+> src\App.css:11368:  .studio .workspace .editor-body .code-editor-wrapper .code-editor,
+> src\App.css:11369:  .studio .workspace .editor-body .code-editor-wrapper .code-highlight {
+  src\App.css:11370:    font-size: 14px;
+  src\App.css:11371:    line-height: 25.2px;
+  src\App.css:11372:  }
+  src\App.css:11373:
+> src\App.css:11374:  .studio .workspace .editor-body .line-numbers > div,
+> src\App.css:11375:  .studio .workspace .editor-body .code-highlight > div {
+  src\App.css:11376:    height: 25.2px;
+  src\App.css:11377:    min-height: 25.2px;
+  src\App.css:11378:    line-height: 25.2px;
+  src\App.css:11379:  }
+  src\App.css:11380:
+> src\App.css:11381:  .studio .workspace .editor-body .code-highlight .highlighted-code-line {
+  src\App.css:11382:    height: 25.2px;
+  src\App.css:11383:    min-height: 25.2px;
+  src\App.css:11384:    line-height: 25.2px;
+  src\App.css:11385:  }
+  src\App.css:11386:}
+  src\App.css:11403:  }
+  src\App.css:11404:
+> src\App.css:11405:  .studio .workspace > .editor-panel > .editor-body {
+  src\App.css:11406:    min-height: 0;
+  src\App.css:11407:    padding: 0;
+  src\App.css:11408:  }
+  src\App.css:11409:
+> src\App.css:11410:  .studio .workspace .editor-body .line-numbers {
+  src\App.css:11411:    padding: 20px 12px;
+  src\App.css:11412:  }
+  src\App.css:11413:
+> src\App.css:11414:  .studio .workspace .editor-body .code-editor-wrapper .code-editor,
+> src\App.css:11415:  .studio .workspace .editor-body .code-editor-wrapper .code-highlight {
+  src\App.css:11416:    padding: 20px 16px;
+  src\App.css:11417:  }
+  src\App.css:11418:
+> src\App.css:11419:  .studio .workspace .editor-body .code-editor-wrapper .code-highlight .highlighted-code-line {
+  src\App.css:11420:    margin-left: -16px;
+  src\App.css:11421:    padding-left: 13px;
+  src\App.css:11422:  }
+  src\App.css:11423:
+  src\App.css:11424:  .studio .workspace > .visualizer-panel,
+  src\App.css:11451:  }
+  src\App.css:11452:
+> src\App.css:11453:  .studio .workspace > .editor-panel > .editor-body {
+  src\App.css:11454:    flex: 1 1 auto !important;
+  src\App.css:11455:    width: 100% !important;
+  src\App.css:11456:    min-width: 0 !important;
+  src\App.css:11457:    min-height: 0 !important;
+  src\App.css:11458:    height: auto !important;
+  src\App.css:11473:  }
+  src\App.css:11474:
+> src\App.css:11475:  .studio .workspace .editor-body .line-numbers {
+  src\App.css:11476:    padding: 22px 13px !important;
+  src\App.css:11477:  }
+  src\App.css:11478:
+> src\App.css:11479:  .studio .workspace .editor-body .code-editor-wrapper .code-editor,
+> src\App.css:11480:  .studio .workspace .editor-body .code-editor-wrapper .code-highlight {
+  src\App.css:11481:    padding: 22px 18px !important;
+  src\App.css:11482:  }
+  src\App.css:11483:
+> src\App.css:11484:  .studio .workspace .editor-body .code-editor-wrapper .code-highlight .highlighted-code-line {
+  src\App.css:11485:    margin-left: -18px !important;
+  src\App.css:11486:    padding-left: 15px !important;
+  src\App.css:11487:  }
+  src\App.css:11488:}
+  src\App.css:11489:/* END STAGE 76 LARGER MAIN PY EDITOR */
+  src\App.css:11547:.academy-v2-editor-header span,.academy-v2-terminal>div{display:flex;align-items:center;gap:8px}
+  src\App.css:11548:.academy-v2-code-area{display:grid;grid-template-columns:42px minmax(0,1fr);min-height:230px;max-height:520px}
+> src\App.css:11549:.academy-v2-line-numbers{display:flex;flex-direction:column;padding:12px 8px;text-align:right;background:#0d192d;color:#647a9f;font:13px/1.65 Consolas,monospace;overflow:hidden}
+  src\App.css:11550:.academy-v2-code-area textarea{width:100%;min-height:230px;resize:vertical;padding:12px;border:0;outline:0;background:#091323;color:#d5e7ff;font:13px/1.65 
+Consolas,monospace;tab-size:4;white-space:pre;overflow:auto}
+  src\App.css:11551:.academy-v2-editor-actions{display:flex;gap:9px;flex-wrap:wrap;padding:12px;border-top:1px solid #233858}
+  src\App.css:11552:.academy-v2-editor-actions button:not(:first-child){padding:10px 13px;background:#1a2b49;border:1px solid #344b72;color:#c9d8f2;border-radius:8px}
+  src\App.css:11553:.academy-v2-editor-actions button:disabled,.academy-v2-complete-row button:disabled{opacity:.55;cursor:not-allowed}
+  src\App.css:11554:.academy-v2-terminal{border-top:1px solid #263958}
+  src\App.css:11662:.studio .terminal-body,
+  src\App.css:11663:.studio .visualizer-body,
+> src\App.css:11664:.studio .editor-body,
+  src\App.css:11665:.academy-v2-terminal pre,
+  src\App.css:11666:.academy-v2-code-area textarea {
+  src\App.css:11667:  overscroll-behavior: contain;
+  src\App.css:11668:  scrollbar-gutter: stable;
+  src\App.css:11669:}
+  src\App.css:11974:}
+  src\App.css:11975:
+> src\App.css:11976:.studio .editor-body {
+  src\App.css:11977:  flex: 1;
+  src\App.css:11978:  min-height: 0;
+  src\App.css:11979:  height: auto;
+  src\App.css:11980:  overflow: auto;
+  src\App.css:11981:  overscroll-behavior: contain;
+  src\App.css:11982:}
+  src\App.css:11983:
+> src\App.css:11984:.studio .code-editor-wrapper {
+  src\App.css:11985:  min-height: 100%;
+  src\App.css:11986:}
+  src\App.css:11987:
+  src\App.css:11988:.studio .output-panel .terminal-body {
+  src\App.css:11989:  flex: 1;
+  src\App.css:12107:  }
+  src\App.css:12108:
+> src\App.css:12109:  .studio .editor-body {
+  src\App.css:12110:    min-height: 0;
+  src\App.css:12111:  }
+  src\App.css:12112:}
+  src\App.css:12113:
+  src\App.css:12114:@media (max-width: 900px) {
+  src\App.css:12200:  }
+  src\App.css:12201:
+> src\App.css:12202:  .studio .editor-body {
+  src\App.css:12203:    min-height: 0;
+  src\App.css:12204:    height: auto;
+  src\App.css:12205:  }
+  src\App.css:12206:
+  src\App.css:12207:  .studio .output-panel .terminal-body {
+  src\App.css:12209:  }
+  src\App.css:12210:
+> src\App.css:12211:  .studio .action-buttons {
+  src\App.css:12212:    flex-wrap: wrap;
+  src\App.css:12213:  }
+  src\App.css:12214:
+  src\App.css:12215:  .studio .studio-visualizer-launch {
+  src\App.css:12216:    min-height: 44px;
+  src\App.css:12463:
+  src\App.css:12464:/* Larger, easier-to-find Run Code button */
+> src\App.css:12465:.studio .action-buttons .run-button {
+  src\App.css:12466:  min-height: 54px !important;
+  src\App.css:12467:  padding: 14px 26px !important;
+  src\App.css:12468:  font-size: 16px !important;
+  src\App.css:12469:  font-weight: 800 !important;
+  src\App.css:12470:  border-radius: 12px !important;
+  src\App.css:12472:}
+  src\App.css:12473:
+> src\App.css:12474:.studio .action-buttons .run-button svg {
+  src\App.css:12475:  width: 19px;
+  src\App.css:12476:  height: 19px;
+  src\App.css:12477:}
+  src\App.css:12478:
+> src\App.css:12479:.studio .action-buttons .run-button:hover:not(:disabled) {
+  src\App.css:12480:  transform: translateY(-1px);
+  src\App.css:12481:  box-shadow: 0 11px 28px rgba(105, 78, 220, .38);
+  src\App.css:12482:}
+  src\App.css:12483:
+  src\App.css:12484:@media (max-width: 900px) {
+
+
+
+
+===== PACKAGE SCRIPTS =====
+{
+  "name": "codevisual",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "lint": "eslint .",
+    "preview": "vite preview",
+    "server": "node server.cjs",
+    "dev:all": "concurrently -k -n API,WEB npm:server npm:dev",
+    "test:python": "node --test tests/python-api.test.cjs"
+  },
+  "dependencies": {
+    "concurrently": "^10.0.7",
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "lucide-react": "^1.85.0",
+    "openai": "^7.66.0",
+    "prismjs": "^1.30.0",
+    "pyodide": "^314.0.8",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^26.6.6",
+    "@types/prismjs": "^1.26.6",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/devtools": "^0.8.3",
+    "@vitejs/devtools-rolldown": "^0.8.3",
+    "@vitejs/devtools-vite": "^0.8.3",
+    "@vitejs/plugin-react": "^6.3.0",
+    "eslint": "^10.15.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "eslint-plugin-react-refresh": "^0.5.8",
+    "globals": "^17.14.0",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "^8.73.0",
+    "vite": "^8.4.0"
+  }
+}
+

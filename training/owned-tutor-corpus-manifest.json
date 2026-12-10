@@ -1,0 +1,14 @@
+{
+  "format": "codevisual-owned-dialogue-corpus-v1",
+  "sourceTopics": 149,
+  "totalExamples": 894,
+  "trainingExamples": 714,
+  "evaluationExamples": 180,
+  "trainingTopics": 119,
+  "heldOutTopics": 30,
+  "approximateTrainingWords": 33680,
+  "approximateEvaluationWords": 8429,
+  "tokenizerVocabularySize": 644,
+  "tokenizerMergeCount": 384,
+  "note": "Evaluation topics are held out in full. These are compact supervised tutoring pairs, not enough data by themselves to train a capable general-purpose LLM."
+}

@@ -1,0 +1,146 @@
+{
+  "version": 1,
+  "description": "Held-out first-party evaluation prompts. These are not used during training.",
+  "examples": [
+    {
+      "intent": "greeting",
+      "text": "hello there, tutor"
+    },
+    {
+      "intent": "greeting",
+      "text": "good day CODEVISUAL"
+    },
+    {
+      "intent": "greeting",
+      "text": "hey, how is it going"
+    },
+    {
+      "intent": "capabilities",
+      "text": "which programming questions can you answer"
+    },
+    {
+      "intent": "capabilities",
+      "text": "describe what this learning assistant does"
+    },
+    {
+      "intent": "capabilities",
+      "text": "are you able to look at my editor code"
+    },
+    {
+      "intent": "explain_concept",
+      "text": "can you teach me how Python loops repeat work"
+    },
+    {
+      "intent": "explain_concept",
+      "text": "describe the difference between a list and tuple"
+    },
+    {
+      "intent": "explain_concept",
+      "text": "help me understand how Python functions return values"
+    },
+    {
+      "intent": "explain_concept",
+      "text": "teach me the basics of dictionaries"
+    },
+    {
+      "intent": "explain_concept",
+      "text": "what does recursion mean in programming"
+    },
+    {
+      "intent": "explain_concept",
+      "text": "explain the purpose of a conditional statement"
+    },
+    {
+      "intent": "code_help",
+      "text": "I get a variable not defined error, can you troubleshoot"
+    },
+    {
+      "intent": "code_help",
+      "text": "my program fails with a bad index exception"
+    },
+    {
+      "intent": "code_help",
+      "text": "find out why the script is throwing an error"
+    },
+    {
+      "intent": "review_code",
+      "text": "please inspect my solution and recommend cleanups"
+    },
+    {
+      "intent": "review_code",
+      "text": "how do I make this implementation more readable"
+    },
+    {
+      "intent": "review_code",
+      "text": "check my function for design problems"
+    },
+    {
+      "intent": "follow_up",
+      "text": "could you go into more depth"
+    },
+    {
+      "intent": "follow_up",
+      "text": "say that in easier words"
+    },
+    {
+      "intent": "follow_up",
+      "text": "can you continue the explanation"
+    },
+    {
+      "intent": "learning_activity",
+      "text": "prepare a short Python quiz for me"
+    },
+    {
+      "intent": "learning_activity",
+      "text": "give me a task to check if I learned loops"
+    },
+    {
+      "intent": "learning_activity",
+      "text": "I need another coding problem to solve"
+    },
+    {
+      "intent": "learning_activity",
+      "text": "could you demonstrate that with code"
+    },
+    {
+      "intent": "learning_activity",
+      "text": "I need a working snippet for a Python function"
+    },
+    {
+      "intent": "learning_activity",
+      "text": "show the syntax in a real example"
+    },
+    {
+      "intent": "code_help",
+      "text": "can you tell me what appears in the terminal"
+    },
+    {
+      "intent": "code_help",
+      "text": "what result should I expect after execution"
+    },
+    {
+      "intent": "code_help",
+      "text": "explain each value that gets printed"
+    },
+    {
+      "intent": "unsupported",
+      "text": "find a restaurant that is open near me"
+    },
+    {
+      "intent": "unsupported",
+      "text": "what happened in the election today"
+    },
+    {
+      "intent": "unsupported",
+      "text": "make me a birthday greeting card image"
+    },
+    {
+      "intent": "unsupported",
+      "text": "what is the weather like in Hyderabad"
+    },
+    {
+      "intent": "unsupported",
+      "text": "please schedule a doctor appointment"
+    }
+  ]
+}
