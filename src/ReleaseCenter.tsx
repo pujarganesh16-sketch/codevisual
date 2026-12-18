@@ -1,14 +1,12 @@
-﻿import { useState } from "react";
+import { useState } from "react";
 
 const requiredFeatures = [
   { name: "Python Code Studio", key: "studio" },
   { name: "Python Learning Academy", key: "academy" },
-  { name: "Coding Challenges", key: "challenges" },
   { name: "Project Builder", key: "projects" },
   { name: "Python Portfolio", key: "portfolio" },
   { name: "Interview Preparation", key: "interview" },
-  { name: "Advanced Python Academy", key: "advanced" },
-  { name: "Python Code Review", key: "review" },
+  { name: "Integrated Python Code Review & Debugging", key: "review" },
   { name: "Execution History", key: "history" },
   { name: "Database Learning Studio", key: "database" },
   { name: "Web Development Academy", key: "web" },

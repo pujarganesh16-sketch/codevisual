@@ -24,12 +24,11 @@ type PendingRequest = {
 };
 
 const pageLabels: Record<string, string> = {
-  home: "Home dashboard", studio: "Python Code Studio", academy: "Python Academy",
-  advanced: "Advanced Python", learning: "Learning Center", challenges: "Coding Challenges",
-  interview: "Interview Preparation", tutor: "AI Tutor", algorithms: "Algorithm Visualizer", structures: "Data Structures",
-  playground: "Algorithm Playground", projects: "Project Builder", portfolio: "Portfolio",
-  database: "Database Studio", web: "Web Development", debugging: "Debugging Center",
-  review: "Code Review", history: "Execution History", courses: "Course Management",
+  home: "Home dashboard", studio: "Python Code Studio", academy: "Python Learning Academy",
+  interview: "Interview Preparation", algorithms: "Algorithm Visualizer", structures: "Data Structures",
+  projects: "Project Builder", portfolio: "Portfolio",
+  database: "Database Studio", web: "Web Development", history: "Execution History",
+  courses: "Course Management",
   students: "Student Dashboard", progress: "Account Progress", settings: "Settings", release: "Release Center",
 };
 

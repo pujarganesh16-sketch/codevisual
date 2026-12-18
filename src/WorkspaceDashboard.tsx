@@ -1,9 +1,10 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { normalizeRecentWorkspacePages, PYTHON_ACADEMY_PROGRESS_KEYS, resolveWorkspaceNavigation } from "./pythonAcademyNavigation";
 import {
-  ArrowUpRight, BookOpen, Bot, BriefcaseBusiness, Braces,
-  Bug, ClipboardCheck, Code2, Database, FlaskConical, FolderKanban,
-  Globe, GraduationCap, History, Library, MessageCircle, Network,
-  Rocket, Search, Settings, Sigma, TrendingUp, Trophy, Users, Workflow, X
+  ArrowUpRight, BookOpen, BriefcaseBusiness,
+  Database, FlaskConical, FolderKanban,
+  Globe, History, Library, MessageCircle, Network,
+  Rocket, Search, Settings, Sigma, TrendingUp, Users, Workflow, X
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 
@@ -18,28 +19,19 @@ type Workspace = {
 
 type Props = {
   onNavigate: (page: string) => void;
-  onOpenTutor?: () => void;
 };
 
 const workspaces: Workspace[] = [
-  { name: "Python Code Studio", description: "Write, run and trace Python code.", category: "Build", page: "studio", icon: Code2, color: "violet" },
-  { name: "Python Learning Academy", description: "Learn Python step by step.", category: "Learn", page: "academy", icon: BookOpen, color: "blue" },
-  { name: "Advanced Python", description: "Explore advanced Python concepts.", category: "Learn", page: "advanced", icon: Braces, color: "cyan" },
-  { name: "Learning Center", description: "Continue your learning journey.", category: "Learn", page: "learning", icon: GraduationCap, color: "blue" },
-  { name: "Coding Challenges", description: "Test your coding skills.", category: "Learn", page: "challenges", icon: Trophy, color: "orange" },
+  { name: "Python Learning Academy", description: "Study Python foundations and Advanced Python topics, take quizzes, and solve Coding Challenges in one place.", category: "Learn", page: "academy", icon: BookOpen, color: "blue" },
   { name: "Interview Preparation", description: "Prepare for coding interviews.", category: "Learn", page: "interview", icon: MessageCircle, color: "pink" },
-  { name: "AI Tutor", description: "Get guidance while learning code.", category: "Learn", page: "tutor", icon: Bot, color: "cyan" },
   { name: "Algorithm Visualizer", description: "Watch algorithms work step by step.", category: "Visualize", page: "algorithms", icon: Workflow, color: "violet" },
   { name: "Mathematics Visualizer", description: "Explore interactive mathematics, functions and experiments.", category: "Visualize", page: "mathematics", icon: Sigma, color: "violet" },
   { name: "Data Structures", description: "Explore common data structures.", category: "Visualize", page: "structures", icon: Network, color: "blue" },
   { name: "Operating Systems Lab", description: "Simulate processes, scheduling, memory, concurrency and kernel services.", category: "Visualize", page: "os", icon: FlaskConical, color: "cyan" },
-  { name: "Algorithm Playground", description: "Experiment with algorithm behavior.", category: "Visualize", page: "playground", icon: FlaskConical, color: "orange" },
   { name: "Python Project Builder", description: "Build guided Python projects.", category: "Build", page: "projects", icon: FolderKanban, color: "green" },
   { name: "Portfolio", description: "Showcase your coding projects.", category: "Build", page: "portfolio", icon: BriefcaseBusiness, color: "pink" },
   { name: "Database Studio", description: "Practice database and SQL concepts.", category: "Build", page: "database", icon: Database, color: "cyan" },
   { name: "Web Development", description: "Learn HTML, CSS and JavaScript.", category: "Build", page: "web", icon: Globe, color: "orange" },
-  { name: "Debugging Center", description: "Find and understand code issues.", category: "Developer", page: "debugging", icon: Bug, color: "pink" },
-  { name: "Code Review", description: "Review Python code quality.", category: "Developer", page: "review", icon: ClipboardCheck, color: "green" },
   { name: "Execution History", description: "Revisit previous code runs.", category: "Developer", page: "history", icon: History, color: "blue" },
   { name: "Course Management", description: "Manage learning courses.", category: "System", page: "courses", icon: Library, color: "violet" },
   { name: "Student Dashboard", description: "Explore student learning tools.", category: "System", page: "students", icon: Users, color: "cyan" },
@@ -50,28 +42,31 @@ const workspaces: Workspace[] = [
 
 const categories = ["All", "Learn", "Visualize", "Build", "Developer", "System"];
 
-export default function WorkspaceDashboard({ onNavigate, onOpenTutor }: Props) {
+export default function WorkspaceDashboard({ onNavigate }: Props) {
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState("All");
   const [recent, setRecent] = useState<string[]>(() => {
     try {
-      const saved = localStorage.getItem("codevisual-stage46-recent");
-      return saved ? JSON.parse(saved) : [];
+      const saved = localStorage.getItem(PYTHON_ACADEMY_PROGRESS_KEYS.recentWorkspaces);
+      return normalizeRecentWorkspacePages(saved ? JSON.parse(saved) : []);
     } catch {
       return [];
     }
   });
 
-  const openWorkspace = (page: string) => {
-    const updated = [page, ...recent.filter((item) => item !== page)].slice(0, 5);
-    setRecent(updated);
+  useEffect(() => {
     try {
-      localStorage.setItem("codevisual-stage46-recent", JSON.stringify(updated));
+      localStorage.setItem(PYTHON_ACADEMY_PROGRESS_KEYS.recentWorkspaces, JSON.stringify(recent));
     } catch {
       // Dashboard navigation still works if browser storage is unavailable.
     }
-    if (page === "tutor") onOpenTutor?.();
-    else onNavigate(page);
+  }, [recent]);
+
+  const openWorkspace = (page: string) => {
+    const target = resolveWorkspaceNavigation(page);
+    const updated = normalizeRecentWorkspacePages([target.page, ...recent]);
+    setRecent(updated);
+    onNavigate(page);
   };
 
   const filtered = workspaces.filter((workspace) => {
@@ -182,8 +177,7 @@ export default function WorkspaceDashboard({ onNavigate, onOpenTutor }: Props) {
           <span className="cv46-eyebrow">QUICK LAUNCH</span>
           <h3>Jump straight in</h3>
           <div className="cv46-quick-actions">
-            <button onClick={() => openWorkspace("studio")}><Code2 size={17} aria-hidden="true" /> <span>Write Python</span><ArrowUpRight size={16} aria-hidden="true" /></button>
-            <button onClick={() => openWorkspace("academy")}><BookOpen size={17} aria-hidden="true" /> <span>Learn Python</span><ArrowUpRight size={16} aria-hidden="true" /></button>
+            <button onClick={() => openWorkspace("academy")}><BookOpen size={17} aria-hidden="true" /> <span>Python Learning Academy</span><ArrowUpRight size={16} aria-hidden="true" /></button>
             <button onClick={() => openWorkspace("projects")}><FolderKanban size={17} aria-hidden="true" /> <span>Build a project</span><ArrowUpRight size={16} aria-hidden="true" /></button>
           </div>
         </div>

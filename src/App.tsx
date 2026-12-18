@@ -1,6 +1,7 @@
 import GlobalAITutor from "./GlobalAITutor";
 import WorkspaceErrorBoundary from "./WorkspaceErrorBoundary";
 import type { ProjectFile } from "./pythonStudioProject";
+import type { PythonReviewAnalysis, RuntimeEvidence } from "./pythonCodeReviewEngine";
 import {
   canTransitionExecutionState,
   createExecutionWatchdog,
@@ -28,6 +29,7 @@ import {
   Eye,
   Menu,
   BookOpen,
+  ClipboardCheck,
 } from "lucide-react";
 import "./App.css";
 
@@ -181,9 +183,11 @@ for i in range(1, 6):
 
 import CommandGlyph from "./CommandGlyph";
 import WorkspaceDashboard from "./WorkspaceDashboard";
+import { resolveWorkspaceNavigation, type PythonAcademySection } from "./pythonAcademyNavigation";
 // CODEVISUAL PERFORMANCE: load editor-only dependencies when Studio is opened.
 const PythonCodeEditor = lazy(() => import("./PythonCodeEditor"));
 const ProjectWorkspace = lazy(() => import("./ProjectWorkspace"));
+const PythonCodeReview = lazy(() => import("./PythonCodeReview"));
 
 // CODEVISUAL STAGE 81 LAZY WORKSPACES
 const ReleaseCenter = lazy(() => import("./ReleaseCenter"));
@@ -191,10 +195,7 @@ const PersonalizationSettings = lazy(() => import("./PersonalizationSettings"));
 const AccountProgress = lazy(() => import("./AccountProgress"));
 const WebDevelopmentAcademy = lazy(() => import("./WebDevelopmentAcademy"));
 const DatabaseStudio = lazy(() => import("./DatabaseStudio"));
-const AlgorithmPlayground = lazy(() => import("./AlgorithmPlayground"));
-const DebuggingCenter = lazy(() => import("./DebuggingCenter"));
 const CodeExecutionHistory = lazy(() => import("./CodeExecutionHistory"));
-const CodeReviewCenter = lazy(() => import("./CodeReviewCenter"));
 const AdvancedPythonAcademy = lazy(() => import("./AdvancedPythonAcademy"));
 const InterviewPrep = lazy(() => import("./InterviewPrep"));
 const Portfolio = lazy(() => import("./Portfolio"));
@@ -209,6 +210,32 @@ const OperatingSystemVisualizer = lazy(() => import("./OperatingSystemVisualizer
 
 function App() {
   const [activePage, setActivePage] = useState('home');
+  const [academySection, setAcademySection] = useState<PythonAcademySection>("dashboard");
+  const [isCodeReviewOpen, setIsCodeReviewOpen] = useState(false);
+  const [reviewFocusLine, setReviewFocusLine] = useState<number | null>(null);
+  const [isCodeReviewBusy, setIsCodeReviewBusy] = useState(false);
+  const [runtimeEvidence, setRuntimeEvidence] = useState<RuntimeEvidence | null>(null);
+
+  // Legacy Code Review and Debugging Center destinations now lead to Studio.
+  function navigateWorkspace(page: string) {
+    if (page === "review" || page === "debugging") {
+      setActivePage("studio");
+      if (page === "review") setIsCodeReviewOpen(true);
+      return;
+    }
+    if (page === "tutor") {
+      setActivePage("home");
+      window.dispatchEvent(new Event("codevisual:open-ai-tutor"));
+      return;
+    }
+    const target = resolveWorkspaceNavigation(page);
+    if (target.page === "academy") {
+      if (target.section) setAcademySection(target.section);
+      setActivePage("academy");
+      return;
+    }
+    setActivePage(target.page);
+  }
   const [studioView, setStudioView] = useState<"editor" | "visualizer">("editor");
   const [studioMobileTab, setStudioMobileTab] = useState<"editor" | "terminal">("editor");
   const [splitPercent, setSplitPercent] = useState(75);
@@ -433,6 +460,8 @@ function App() {
   const pythonWorkerRef = useRef<Worker | null>(null);
   const activeExecutionRef = useRef<ActivePythonExecution | null>(null);
   const inputSubmittedRef = useRef(false);
+  const reviewLockRef = useRef(false);
+  const reviewRequestCounterRef = useRef(0);
   // CODEVISUAL_STAGE62_PERFORMANCE_GUARD
   const runLockRef = useRef(false);
   const runGenerationRef = useRef(0);
@@ -757,6 +786,10 @@ const codeLines = useMemo(
   }
 
   async function runCode(debugMode = false) {
+    if (reviewLockRef.current) {
+      setStatus("Code Review is using the Python runtime. Wait for the review to finish or cancel it before running code.");
+      return;
+    }
     if (runLockRef.current) {
       setStatus("A Python program is already running. Stop it before starting another run.");
       return;
@@ -770,6 +803,7 @@ const codeLines = useMemo(
       path: file.path,
       content: file.path === sourceEntryFile ? sourceCode : file.content
     }));
+    setRuntimeEvidence(null);
 
     setIsPlaying(false);
     setRunning(true);
@@ -946,7 +980,14 @@ const codeLines = useMemo(
           }
 
           if (message.type === "error") {
-            queueTerminalOutput("\n[Python error] " + String(message.value) + "\n");
+            const errorText = String(message.value);
+            const evidence: RuntimeEvidence = {
+              filename: sourceEntryFile,
+              code: sourceCode,
+              message: errorText,
+            };
+            setRuntimeEvidence(evidence);
+            queueTerminalOutput("\n[Python error] " + errorText + "\n");
             success = false;
           }
 
@@ -1082,8 +1123,139 @@ const codeLines = useMemo(
     }
   }
 
+  async function analyzePythonCode(
+    source: string,
+    filename: string,
+    signal: AbortSignal,
+    onProgress: (message: string) => void,
+  ): Promise<PythonReviewAnalysis> {
+    if (runLockRef.current) {
+      throw new Error("Stop the running Python program before starting Code Review.");
+    }
+    if (reviewLockRef.current) {
+      throw new Error("A Python review is already running. Wait for it to finish.");
+    }
+    if (signal.aborted) {
+      throw new DOMException("Python review cancelled.", "AbortError");
+    }
+
+    reviewLockRef.current = true;
+    setIsCodeReviewBusy(true);
+    const requestId = `${Date.now()}-${++reviewRequestCounterRef.current}`;
+
+    try {
+      let worker = pythonWorkerRef.current;
+      if (!worker) {
+        worker = new Worker(
+          new URL("./python.worker.ts", import.meta.url),
+          { type: "module", name: "codevisual-python-studio" },
+        );
+        pythonWorkerRef.current = worker;
+      }
+
+      return await new Promise<PythonReviewAnalysis>((resolve, reject) => {
+        let settled = false;
+        let cancelled = signal.aborted;
+
+        const cleanup = () => {
+          worker!.onmessage = null;
+          worker!.onerror = null;
+          worker!.onmessageerror = null;
+          signal.removeEventListener("abort", handleAbort);
+        };
+
+        const settle = (error?: Error, result?: PythonReviewAnalysis) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          if (cancelled || signal.aborted) {
+            reject(new DOMException("Python review cancelled. Its result was discarded.", "AbortError"));
+          } else if (error) {
+            reject(error);
+          } else if (result) {
+            resolve(result);
+          } else {
+            reject(new Error("Python review returned an empty result."));
+          }
+        };
+
+        const handleAbort = () => {
+          // Pyodide AST parsing is non-executing. Let the shared worker finish
+          // its current parser task, then discard the response; do not terminate
+          // the Studio worker and risk losing its warm runtime/workspace state.
+          cancelled = true;
+          onProgress("Cancelling review and discarding its result...");
+        };
+
+        signal.addEventListener("abort", handleAbort, { once: true });
+
+        worker!.onmessage = (event: MessageEvent) => {
+          const message = event.data as {
+            type?: string;
+            requestId?: string;
+            value?: unknown;
+          };
+          if (message.requestId !== requestId) return;
+
+          if (message.type === "review-status") {
+            if (!cancelled && !signal.aborted) onProgress(String(message.value ?? ""));
+            return;
+          }
+
+          if (message.type === "review-result") {
+            settle(undefined, message.value as PythonReviewAnalysis);
+          } else if (message.type === "review-error") {
+            settle(new Error(String(message.value ?? "Python review failed.")));
+          }
+        };
+
+        worker!.onerror = (event: ErrorEvent) => {
+          event.preventDefault();
+          if (pythonWorkerRef.current === worker) pythonWorkerRef.current = null;
+          worker!.terminate();
+          settle(new Error(event.message || "The Python review worker failed. The runtime will reload on the next Studio action."));
+        };
+
+        worker!.onmessageerror = () => {
+          if (pythonWorkerRef.current === worker) pythonWorkerRef.current = null;
+          worker!.terminate();
+          settle(new Error("The Python review worker returned an unreadable result. The runtime will reload on the next Studio action."));
+        };
+
+        try {
+          worker!.postMessage({
+            type: "review",
+            requestId,
+            code: source,
+            filePath: filename,
+          });
+        } catch (error) {
+          settle(error instanceof Error ? error : new Error("Could not send code to the Python review worker."));
+        }
+      });
+    } finally {
+      reviewLockRef.current = false;
+      setIsCodeReviewBusy(false);
+    }
+  }
+
+  function applyReviewedCode(nextCode: string) {
+    if (runLockRef.current || reviewLockRef.current) return;
+    handleCodeChange(nextCode);
+    saveProjectNow();
+    setIsCodeReviewOpen(false);
+  }
+
+  function jumpToReviewedLine(line: number) {
+    setIsCodeReviewOpen(false);
+    setStudioView("editor");
+    setStudioMobileTab("editor");
+    setReviewFocusLine(null);
+    window.requestAnimationFrame(() => setReviewFocusLine(line));
+  }
+
   function resetCode() {
-    if (runLockRef.current) return;
+    if (runLockRef.current || reviewLockRef.current) return;
 
     setIsPlaying(false);
     codeRef.current = starterCode;
@@ -1187,7 +1359,7 @@ const codeLines = useMemo(
           <button className={"cv-nav-item " + (activePage === "home" ? "cv-nav-active" : "")} onClick={() => setActivePage("home")}><CommandGlyph name="home" /><span>Home</span></button>
           <button className={"cv-nav-item " + (activePage === "studio" ? "cv-nav-active" : "")} onClick={() => setActivePage("studio")}><CommandGlyph name="studio" /><span>Python Code Studio</span></button>
           <div className="cv-nav-group">LEARN</div>
-          <button className={"cv-nav-item " + (activePage === "academy" ? "cv-nav-active" : "")} onClick={() => setActivePage("academy")}><BookOpen size={17} aria-hidden="true" /> Python Academy</button>
+          <button className={"cv-nav-item " + (activePage === "academy" ? "cv-nav-active" : "")} onClick={() => navigateWorkspace("academy")}><BookOpen size={17} aria-hidden="true" /> Python Learning Academy</button>
           <button className={"cv-nav-item " + (activePage === "interview" ? "cv-nav-active" : "")} onClick={() => setActivePage("interview")}><CommandGlyph name="interview" /><span>Interview Preparation</span></button>
           
           <div className="cv-nav-group">VISUALIZE</div>
@@ -1195,15 +1367,12 @@ const codeLines = useMemo(
           <button className={"cv-nav-item " + (activePage === "mathematics" ? "cv-nav-active" : "")} onClick={() => setActivePage("mathematics")}><span aria-hidden="true" style={{ fontSize: "19px", width: "17px", lineHeight: 1 }}>âˆ‘</span><span>Mathematics</span></button>
           <button className={"cv-nav-item " + (activePage === "structures" ? "cv-nav-active" : "")} onClick={() => setActivePage("structures")}><CommandGlyph name="structures" /><span>Data Structures</span></button>
           <button className={"cv-nav-item " + (activePage === "os" ? "cv-nav-active" : "")} onClick={() => setActivePage("os")}><Terminal size={17} aria-hidden="true" /><span>Operating Systems Lab</span></button>
-          <button className={"cv-nav-item " + (activePage === "playground" ? "cv-nav-active" : "")} onClick={() => setActivePage("playground")}><CommandGlyph name="playground" /><span>Algorithm Playground</span></button>
           <div className="cv-nav-group">BUILD</div>
           <button className={"cv-nav-item " + (activePage === "projects" ? "cv-nav-active" : "")} onClick={() => setActivePage("projects")}><CommandGlyph name="projects" /><span>Project Builder</span></button>
           <button className={"cv-nav-item " + (activePage === "portfolio" ? "cv-nav-active" : "")} onClick={() => setActivePage("portfolio")}><CommandGlyph name="portfolio" /><span>Portfolio</span></button>
           <button className={"cv-nav-item " + (activePage === "database" ? "cv-nav-active" : "")} onClick={() => setActivePage("database")}><CommandGlyph name="database" /><span>Database Studio</span></button>
           <button className={"cv-nav-item " + (activePage === "web" ? "cv-nav-active" : "")} onClick={() => setActivePage("web")}><CommandGlyph name="web" /><span>Web Development</span></button>
           <div className="cv-nav-group">DEVELOPER TOOLS</div>
-          <button className={"cv-nav-item " + (activePage === "debugging" ? "cv-nav-active" : "")} onClick={() => setActivePage("debugging")}><CommandGlyph name="debugging" /><span>Debugging Center</span></button>
-          <button className={"cv-nav-item " + (activePage === "review" ? "cv-nav-active" : "")} onClick={() => setActivePage("review")}><CommandGlyph name="review" /><span>Code Review</span></button>
           <button className={"cv-nav-item " + (activePage === "history" ? "cv-nav-active" : "")} onClick={() => setActivePage("history")}><CommandGlyph name="history" /><span>Execution History</span></button>
           <div className="cv-nav-group">MORE</div>
           <button className={"cv-nav-item " + (activePage === "courses" ? "cv-nav-active" : "")} onClick={() => setActivePage("courses")}><CommandGlyph name="courses" /><span>Course Management</span></button>
@@ -1227,7 +1396,7 @@ const codeLines = useMemo(
         {/* CODEVISUAL STAGE 45 MOBILE NAVIGATION */}
         <button className={activePage === "home" ? "cv-mobile-active" : ""} onClick={() => setActivePage("home")}><CommandGlyph name="home" /><span>Home</span></button>
         <button className={activePage === "studio" ? "cv-mobile-active" : ""} onClick={() => setActivePage("studio")}><CommandGlyph name="studio" /><span>Studio</span></button>
-        <button className={activePage === "academy" ? "cv-mobile-active" : ""} onClick={() => setActivePage("academy")}><CommandGlyph name="academy" /><span>Learn</span></button>
+        <button className={activePage === "academy" ? "cv-mobile-active" : ""} onClick={() => navigateWorkspace("academy")}><CommandGlyph name="academy" /><span>Learn</span></button>
         <button className={activePage === "projects" ? "cv-mobile-active" : ""} onClick={() => setActivePage("projects")}><CommandGlyph name="projects" /><span>Build</span></button>
         <button className={activePage === "settings" ? "cv-mobile-active" : ""} onClick={() => setActivePage("settings")}><CommandGlyph name="settings" /><span>Settings</span></button>
       </nav>
@@ -1235,7 +1404,7 @@ const codeLines = useMemo(
       <main className="studio-main">
         <WorkspaceErrorBoundary>
         <Suspense fallback={<div className="workspace-loading" role="status" aria-live="polite"><span className="workspace-loading-spinner" aria-hidden="true" />Loading workspace...</div>}>
-        {activePage === "home" && <WorkspaceDashboard onNavigate={setActivePage} onOpenTutor={() => window.dispatchEvent(new Event("codevisual:open-ai-tutor"))} />}
+        {activePage === "home" && <WorkspaceDashboard onNavigate={navigateWorkspace} />}
         {activePage === "studio" && (
 <>
 <section className="welcome-section">
@@ -1252,7 +1421,7 @@ const codeLines = useMemo(
         
 </>
 )}{/* CODEVISUAL_STAGE9_ACADEMY */}
-        {["academy", "advanced", "learning", "challenges"].includes(activePage) && <AdvancedPythonAcademy />}{/* CODEVISUAL_STAGE10_ALGORITHM */}
+        {activePage === "academy" && <AdvancedPythonAcademy initialSection={academySection} onSectionChange={setAcademySection} />}{/* CODEVISUAL_STAGE10_ALGORITHM */}
         {activePage === "algorithms" && <AlgorithmVisualizer />}
         {activePage === "mathematics" && <MathematicsVisualizer />}
 
@@ -1262,9 +1431,6 @@ const codeLines = useMemo(
 
         {activePage === "projects" && <ProjectBuilder />}
       
-      {activePage === "debugging" && <DebuggingCenter />}
-      {activePage === "playground" && <AlgorithmPlayground />}
-
       {activePage === "database" && <DatabaseStudio />}
       {activePage === "web" && <WebDevelopmentAcademy />}
       
@@ -1272,7 +1438,6 @@ const codeLines = useMemo(
       {activePage === "release" && <ReleaseCenter />}
 {activePage === "progress" && <AccountProgress />}
 {activePage === "history" && <CodeExecutionHistory />}
-      {activePage === "review" && <CodeReviewCenter />}
       {activePage === "interview" && <InterviewPrep />}
       {activePage === "portfolio" && <Portfolio />}
           {activePage === "courses" && <CourseManagement />}
@@ -1313,11 +1478,21 @@ const codeLines = useMemo(
       breakpoints={breakpoints}
       onToggleBreakpoint={toggleBreakpoint}
       activeLine={debugLine ?? activeStep?.line ?? null}
+      focusLine={reviewFocusLine}
     />
   </div>
 </div>
 
 <div className="editor-footer">
+              <button
+                type="button"
+                className="cvcr-launcher"
+                onClick={() => setIsCodeReviewOpen(true)}
+                disabled={running || isCodeReviewBusy}
+                title="Analyze the current active Python file without replacing your source"
+              >
+                <ClipboardCheck size={15} aria-hidden="true" /> Code Review
+              </button>
               <span className="studio-save-status" role="status" aria-live="polite">
                 {saveStatus}
               </span>
@@ -1983,6 +2158,20 @@ const codeLines = useMemo(
           </div>
         </div>
       
+
+      {isCodeReviewOpen && (
+        <PythonCodeReview
+          filename={activeFilePath}
+          projectFileCount={projectFiles.length}
+          code={code}
+          runtimeEvidence={runtimeEvidence}
+          onClose={() => setIsCodeReviewOpen(false)}
+          onAnalyze={analyzePythonCode}
+          onApply={applyReviewedCode}
+          onJumpToLine={jumpToReviewedLine}
+        />
+      )}
+
 </>
 )}
         </Suspense>

@@ -4,6 +4,7 @@ type Runtime = Awaited<ReturnType<typeof loadPyodide>>;
 
 let runtimePromise: Promise<Runtime> | null = null;
 let executionInProgress = false;
+let reviewInProgress = false;
 
 let activeInputState: Int32Array | null = null;
 let activeInputBytes: Uint8Array | null = null;
@@ -935,6 +936,503 @@ if __cv_root not in sys.path:
   }
 }
 
+const PYTHON_REVIEW_SCRIPT = String.raw`
+
+import ast
+import builtins
+import io
+import json
+import re
+import tokenize
+
+__cv_review_source = str(__cv_review_source)
+__cv_review_filename = str(__cv_review_filename or "main.py")
+__cv_review_lines = __cv_review_source.splitlines()
+__cv_review_findings = []
+__cv_review_seen = set()
+__cv_review_notes = []
+__cv_review_autofixes = []
+
+def __cv_review_add(title, severity, source_kind, line, column, what, why, fix, corrected_example=None, auto_fixed=False):
+    safe_line = line if isinstance(line, int) and line > 0 else None
+    safe_column = column if isinstance(column, int) and column > 0 else None
+    snippet = ""
+    if safe_line is not None and safe_line <= len(__cv_review_lines):
+        snippet = __cv_review_lines[safe_line - 1]
+    identity = (title, severity, source_kind, safe_line, safe_column)
+    if identity in __cv_review_seen:
+        return
+    __cv_review_seen.add(identity)
+    __cv_review_findings.append({
+        "id": "{}:{}:{}:{}".format(source_kind, safe_line or "unknown", safe_column or "unknown", len(__cv_review_findings)),
+        "title": title,
+        "severity": severity,
+        "source": source_kind,
+        "line": safe_line,
+        "column": safe_column,
+        "snippet": snippet,
+        "what": what,
+        "why": why,
+        "fix": fix,
+        "correctedExample": corrected_example,
+        "autoFixed": bool(auto_fixed)
+    })
+
+def __cv_review_python_column(line_number, byte_offset):
+    if not isinstance(line_number, int) or not isinstance(byte_offset, int) or byte_offset < 0:
+        return None
+    if line_number < 1 or line_number > len(__cv_review_lines):
+        return None
+    raw_line = __cv_review_lines[line_number - 1]
+    prefix_bytes = raw_line.encode("utf-8")[:byte_offset]
+    try:
+        prefix = prefix_bytes.decode("utf-8")
+    except UnicodeDecodeError:
+        prefix = prefix_bytes.decode("utf-8", errors="ignore")
+    return len(prefix) + 1
+
+def __cv_review_try_safe_colon_fix(error, source):
+    if "expected ':'" not in str(getattr(error, "msg", "")).lower():
+        return None
+    line_number = getattr(error, "lineno", None)
+    if not isinstance(line_number, int) or line_number < 1:
+        return None
+    lines = source.splitlines()
+    if line_number > len(lines):
+        return None
+    raw = lines[line_number - 1]
+    header = re.match(r"^(\s*)(async\s+def|def|class|if|elif|else|for|while|try|except|finally|with|match|case)\b", raw)
+    if not header:
+        return None
+    comment_column = None
+    try:
+        for token in tokenize.generate_tokens(io.StringIO(raw + "\n").readline):
+            if token.type == tokenize.COMMENT:
+                comment_column = token.start[1]
+                break
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+        comment_column = None
+    code_end = comment_column if comment_column is not None else len(raw)
+    code_part = raw[:code_end].rstrip()
+    if not code_part or code_part.endswith(":"):
+        return None
+    candidate_line = code_part + ":" + raw[code_end:]
+    lines[line_number - 1] = candidate_line
+    candidate = "\n".join(lines)
+    try:
+        tree = ast.parse(candidate, filename=__cv_review_filename)
+        compile(tree, __cv_review_filename, "exec")
+    except (SyntaxError, ValueError, TypeError):
+        return None
+    return candidate
+
+def __cv_review_has_break(node):
+    for child in ast.iter_child_nodes(node):
+        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+            continue
+        if isinstance(child, ast.Break):
+            return True
+        if __cv_review_has_break(child):
+            return True
+    return False
+
+def __cv_review_walk_loops(node, depth=0):
+    loop_types = (ast.For, ast.AsyncFor, ast.While)
+    for child in ast.iter_child_nodes(node):
+        if isinstance(child, loop_types):
+            next_depth = depth + 1
+            if next_depth >= 3:
+                __cv_review_add(
+                    "Deeply nested loops",
+                    "warning",
+                    "performance",
+                    getattr(child, "lineno", None),
+                    __cv_review_python_column(getattr(child, "lineno", None), getattr(child, "col_offset", None)),
+                    "This loop is nested inside at least two other loops.",
+                    "Nested loops can multiply the amount of work as the input grows. Three loops over n items can approach n³ operations.",
+                    "Check whether one loop can be replaced by a dictionary/set lookup, precomputed value, or a clearer algorithm. Keep the simpler version when input sizes are small.",
+                )
+            if isinstance(child, ast.While):
+                test = child.test
+                is_always_true = isinstance(test, ast.Constant) and test.value is True
+                if is_always_true and not __cv_review_has_break(child):
+                    __cv_review_add(
+                        "Potential loop that never ends",
+                        "warning",
+                        "static",
+                        getattr(child, "lineno", None),
+                        __cv_review_python_column(getattr(child, "lineno", None), getattr(child, "col_offset", None)),
+                        "The condition is always True and no break statement was found in this loop body.",
+                        "This loop may continue indefinitely unless it is stopped externally or the condition is changed.",
+                        "Add a clear exit condition or a break statement that is reached when the task is complete.",
+                    )
+            __cv_review_walk_loops(child, next_depth)
+        else:
+            __cv_review_walk_loops(child, depth)
+
+def __cv_review_name_bindings(tree):
+    bound = set(dir(builtins))
+    bound.update({"__name__", "__file__", "__package__", "__doc__", "__builtins__"})
+    wildcard_import = False
+    dynamic_namespace = False
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            bound.add(node.id)
+        elif isinstance(node, ast.arg):
+            bound.add(node.arg)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            bound.add(node.name)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                bound.add(alias.asname or alias.name.split(".")[0])
+        elif isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if alias.name == "*":
+                    wildcard_import = True
+                else:
+                    bound.add(alias.asname or alias.name)
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            bound.update(node.names)
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            bound.add(node.name)
+        elif isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name:
+            bound.add(node.name)
+        elif isinstance(node, ast.MatchMapping) and node.rest:
+            bound.add(node.rest)
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            if node.func.id in ("exec", "eval", "globals", "locals"):
+                dynamic_namespace = True
+    return bound, wildcard_import, dynamic_namespace
+
+__cv_review_list_lengths = {}
+__cv_review_dict_keys = {}
+
+def __cv_review_collect_static(tree, source):
+    bound, wildcard_import, dynamic_namespace = __cv_review_name_bindings(tree)
+    reported_unknown = set()
+
+    if not wildcard_import and not dynamic_namespace:
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Name) or not isinstance(node.ctx, ast.Load):
+                continue
+            if node.id in bound or node.id in reported_unknown:
+                continue
+            reported_unknown.add(node.id)
+            __cv_review_add(
+                "Potential undefined name: {}".format(node.id),
+                "error",
+                "static",
+                getattr(node, "lineno", None),
+                __cv_review_python_column(getattr(node, "lineno", None), getattr(node, "col_offset", None)),
+                "The name {!r} is used but is not defined or imported anywhere in this file.".format(node.id),
+                "Python raises NameError when it reaches a name that is not available in the current scope. This check is conservative and cannot see names created dynamically by external code.",
+                "Check the spelling and define the variable/function before using it, or import the module or name that provides it.",
+            )
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ExceptHandler):
+            if node.type is None or (isinstance(node.type, ast.Name) and node.type.id == "BaseException"):
+                __cv_review_add(
+                    "Exception handler is too broad",
+                    "warning",
+                    "quality",
+                    getattr(node, "lineno", None),
+                    __cv_review_python_column(getattr(node, "lineno", None), getattr(node, "col_offset", None)),
+                    "This handler catches every exception (or BaseException), including conditions that are usually better allowed to propagate.",
+                    "A broad handler can hide programming errors and make failures difficult to diagnose.",
+                    "Catch the specific exception types the code can recover from, such as ValueError or OSError.",
+                )
+
+        if isinstance(node, ast.ImportFrom):
+            if any(alias.name == "*" for alias in node.names):
+                __cv_review_add(
+                    "Wildcard import",
+                    "warning",
+                    "quality",
+                    getattr(node, "lineno", None),
+                    __cv_review_python_column(getattr(node, "lineno", None), getattr(node, "col_offset", None)),
+                    "This import brings an unspecified set of names into the current namespace.",
+                    "Wildcard imports can overwrite existing names and make it harder to see where a name came from.",
+                    "Import only the names this file uses, for example: from module_name import useful_name.",
+                )
+
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ("eval", "exec"):
+            __cv_review_add(
+                "Dynamic code execution",
+                "warning",
+                "static",
+                getattr(node, "lineno", None),
+                __cv_review_python_column(getattr(node, "lineno", None), getattr(node, "col_offset", None)),
+                "{}() evaluates dynamically supplied Python code.".format(node.func.id),
+                "Executing text as code can make a program harder to reason about and is dangerous when the text is untrusted.",
+                "Prefer explicit functions, dictionaries of allowed operations, or a parser for the input format. Only use dynamic execution when the source is fully trusted and the behavior is intentional.",
+            )
+
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            defaults = list(node.args.defaults) + [value for value in node.args.kw_defaults if value is not None]
+            for default in defaults:
+                if isinstance(default, (ast.List, ast.Dict, ast.Set)):
+                    __cv_review_add(
+                        "Mutable default argument",
+                        "warning",
+                        "quality",
+                        getattr(default, "lineno", getattr(node, "lineno", None)),
+                        getattr(default, "col_offset", 0) + 1,
+                        "A list, dictionary, or set is created once when the function is defined and then shared between calls.",
+                        "Changes to that default value can unexpectedly affect later calls to the same function.",
+                        "Use None as the default and create a new list, dictionary, or set inside the function when no value is supplied.",
+                    )
+                    break
+
+        if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Div, ast.FloorDiv, ast.Mod)):
+            divisor = node.right
+            if isinstance(divisor, ast.Constant) and isinstance(divisor.value, (int, float)) and divisor.value == 0:
+                __cv_review_add(
+                    "Potential division by zero",
+                    "warning",
+                    "static",
+                    getattr(node, "lineno", None),
+                    __cv_review_python_column(getattr(node, "lineno", None), getattr(node, "col_offset", None)),
+                    "The divisor in this expression is the constant zero.",
+                    "If this expression is executed, Python raises ZeroDivisionError.",
+                    "Use a non-zero divisor or check the denominator before dividing. Confirm the intended behavior for a zero denominator.",
+                )
+
+        if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name):
+            target = node.value.id
+            index = node.slice
+            if target in __cv_review_list_lengths and isinstance(index, ast.Constant) and isinstance(index.value, int):
+                length = __cv_review_list_lengths[target]
+                if index.value >= length or index.value < -length:
+                    __cv_review_add(
+                        "List index is outside the known list bounds",
+                        "error",
+                        "static",
+                        getattr(node, "lineno", None),
+                        __cv_review_python_column(getattr(node, "lineno", None), getattr(node, "col_offset", None)),
+                        "The list {!r} has {} item(s), but this expression requests index {}.".format(target, length, index.value),
+                        "A list with {} item(s) has valid indexes from {} through {}.".format(length, -length, length - 1),
+                        "Use an index within the valid range. Use -1 when you specifically intend to access the final item.",
+                        "{}[{}]".format(target, -1) if length else None,
+                    )
+
+        if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name):
+            target = node.value.id
+            key_node = node.slice
+            if target in __cv_review_dict_keys and isinstance(key_node, ast.Constant):
+                try:
+                    known_key = key_node.value
+                    known_keys = __cv_review_dict_keys[target]
+                    if known_key not in known_keys:
+                        __cv_review_add(
+                            "Dictionary key is not present in the known literal",
+                            "warning",
+                            "static",
+                            getattr(node, "lineno", None),
+                            __cv_review_python_column(getattr(node, "lineno", None), getattr(node, "col_offset", None)),
+                            "The dictionary {!r} is created with literal keys, and this lookup uses {!r}, which is not among them.".format(target, known_key),
+                            "If no earlier code adds this key, Python raises KeyError when the lookup runs.",
+                            "Check that the key exists, add it when appropriate, or use dict.get() when a missing key is expected.",
+                        )
+                except (TypeError, ValueError):
+                    pass
+
+    for number, line_text in enumerate(source.splitlines(), start=1):
+        if len(line_text) > 119:
+            __cv_review_add(
+                "Long line",
+                "suggestion",
+                "quality",
+                number,
+                120,
+                "This line contains {} characters.".format(len(line_text)),
+                "Long lines are harder to scan and may be difficult to read in side-by-side editor layouts.",
+                "Consider splitting the expression or extracting a meaningful intermediate variable. This is a readability suggestion, not a correctness error.",
+            )
+
+    __cv_review_walk_loops(tree)
+
+__cv_review_corrected = __cv_review_source
+__cv_review_source_syntax_valid = True
+__cv_review_corrected_syntax_valid = True
+__cv_review_tree = None
+
+try:
+    __cv_review_tree = ast.parse(__cv_review_source, filename=__cv_review_filename)
+    compile(__cv_review_tree, __cv_review_filename, "exec")
+except SyntaxError as __cv_review_syntax_error:
+    __cv_review_source_syntax_valid = False
+    __cv_review_corrected_syntax_valid = False
+    __cv_review_line = getattr(__cv_review_syntax_error, "lineno", None)
+    __cv_review_column = getattr(__cv_review_syntax_error, "offset", None)
+    __cv_review_message = getattr(__cv_review_syntax_error, "msg", "Invalid Python syntax.")
+    __cv_review_snippet = ""
+    if isinstance(__cv_review_line, int) and 1 <= __cv_review_line <= len(__cv_review_lines):
+        __cv_review_snippet = __cv_review_lines[__cv_review_line - 1]
+    __cv_review_add(
+        "Python syntax error",
+        "error",
+        "syntax",
+        __cv_review_line,
+        __cv_review_column,
+        __cv_review_message,
+        "Python must parse the entire file before it can run. This is a parser-reported error, not a style preference.",
+        "Correct the reported syntax and then run the review again. The parser message and source location identify the first syntax problem it encountered.",
+        __cv_review_snippet,
+    )
+    __cv_review_candidate = __cv_review_try_safe_colon_fix(__cv_review_syntax_error, __cv_review_source)
+    if __cv_review_candidate is not None:
+        __cv_review_corrected = __cv_review_candidate
+        __cv_review_corrected_syntax_valid = True
+        __cv_review_autofixes.append("Added the missing colon at line {}. The updated complete file passed Python syntax and compile validation.".format(__cv_review_line))
+        if __cv_review_findings:
+            __cv_review_findings[0]["autoFixed"] = True
+            __cv_review_findings[0]["fix"] = "A colon was added at line {}. The corrected file now passes Python syntax and compile validation; inspect the change before applying it.".format(__cv_review_line)
+            __cv_review_findings[0]["correctedExample"] = __cv_review_candidate.splitlines()[__cv_review_line - 1]
+except (ValueError, TypeError) as __cv_review_error:
+    __cv_review_source_syntax_valid = False
+    __cv_review_corrected_syntax_valid = False
+    __cv_review_add(
+        "Python source could not be parsed",
+        "error",
+        "syntax",
+        None,
+        None,
+        str(__cv_review_error),
+        "The Python parser could not process this source input.",
+        "Check the file encoding and source content, then review again.",
+    )
+
+if __cv_review_tree is not None:
+    __cv_review_collect_static(__cv_review_tree, __cv_review_source)
+
+# Constant-literal subscript analysis is deliberately narrow: the list or
+# dictionary must have exactly one literal assignment and no detected mutator.
+__cv_review_list_assignments = {}
+__cv_review_dict_assignments = {}
+__cv_review_mutated_names = set()
+for __cv_review_node in ast.walk(__cv_review_tree) if __cv_review_tree is not None else []:
+    if isinstance(__cv_review_node, ast.Assign):
+        if len(__cv_review_node.targets) == 1 and isinstance(__cv_review_node.targets[0], ast.Name):
+            __cv_review_name = __cv_review_node.targets[0].id
+            __cv_review_value = __cv_review_node.value
+            if isinstance(__cv_review_value, ast.List):
+                __cv_review_list_assignments.setdefault(__cv_review_name, []).append(len(__cv_review_value.elts))
+            elif isinstance(__cv_review_value, ast.Dict):
+                __cv_review_literal_keys = set()
+                __cv_review_safe_keys = True
+                for __cv_review_key in __cv_review_value.keys:
+                    if not isinstance(__cv_review_key, ast.Constant):
+                        __cv_review_safe_keys = False
+                        break
+                    try:
+                        __cv_review_literal_keys.add(__cv_review_key.value)
+                    except TypeError:
+                        __cv_review_safe_keys = False
+                        break
+                if __cv_review_safe_keys:
+                    __cv_review_dict_assignments.setdefault(__cv_review_name, []).append(__cv_review_literal_keys)
+    if isinstance(__cv_review_node, ast.AugAssign) and isinstance(__cv_review_node.target, ast.Name):
+        __cv_review_mutated_names.add(__cv_review_node.target.id)
+    if isinstance(__cv_review_node, ast.AnnAssign) and isinstance(__cv_review_node.target, ast.Name):
+        __cv_review_name = __cv_review_node.target.id
+        __cv_review_value = __cv_review_node.value
+        if isinstance(__cv_review_value, ast.List):
+            __cv_review_list_assignments.setdefault(__cv_review_name, []).append(len(__cv_review_value.elts))
+        elif isinstance(__cv_review_value, ast.Dict):
+            __cv_review_literal_keys = set()
+            __cv_review_safe_keys = True
+            for __cv_review_key in __cv_review_value.keys:
+                if not isinstance(__cv_review_key, ast.Constant):
+                    __cv_review_safe_keys = False
+                    break
+                try:
+                    __cv_review_literal_keys.add(__cv_review_key.value)
+                except TypeError:
+                    __cv_review_safe_keys = False
+                    break
+            if __cv_review_safe_keys:
+                __cv_review_dict_assignments.setdefault(__cv_review_name, []).append(__cv_review_literal_keys)
+    if isinstance(__cv_review_node, ast.Call) and isinstance(__cv_review_node.func, ast.Attribute) and isinstance(__cv_review_node.func.value, ast.Name):
+        if __cv_review_node.func.attr in ("append", "extend", "insert", "pop", "remove", "clear", "update", "setdefault", "popitem"):
+            __cv_review_mutated_names.add(__cv_review_node.func.value.id)
+    if isinstance(__cv_review_node, ast.Subscript) and isinstance(__cv_review_node.ctx, (ast.Store, ast.Del)) and isinstance(__cv_review_node.value, ast.Name):
+        __cv_review_mutated_names.add(__cv_review_node.value.id)
+
+__cv_review_list_lengths = {
+    name: values[0]
+    for name, values in __cv_review_list_assignments.items()
+    if len(values) == 1 and name not in __cv_review_mutated_names
+}
+__cv_review_dict_keys = {
+    name: values[0]
+    for name, values in __cv_review_dict_assignments.items()
+    if len(values) == 1 and name not in __cv_review_mutated_names
+}
+
+# The first traversal above ran before literal collection; run only the narrow
+# bounds checks again now, without duplicating the other diagnostic families.
+if __cv_review_tree is not None:
+    for __cv_review_node in ast.walk(__cv_review_tree):
+        if isinstance(__cv_review_node, ast.Subscript) and isinstance(__cv_review_node.value, ast.Name):
+            __cv_review_target = __cv_review_node.value.id
+            __cv_review_index = __cv_review_node.slice
+            if __cv_review_target in __cv_review_list_lengths and isinstance(__cv_review_index, ast.Constant) and isinstance(__cv_review_index.value, int):
+                __cv_review_length = __cv_review_list_lengths[__cv_review_target]
+                if __cv_review_index.value >= __cv_review_length or __cv_review_index.value < -__cv_review_length:
+                    __cv_review_add(
+                        "List index is outside the known list bounds",
+                        "error",
+                        "static",
+                        getattr(__cv_review_node, "lineno", None),
+                        getattr(__cv_review_node, "col_offset", 0) + 1,
+                        "The list {!r} has {} item(s), but this expression requests index {}.".format(__cv_review_target, __cv_review_length, __cv_review_index.value),
+                        "A list with {} item(s) has valid indexes from {} through {}.".format(__cv_review_length, -__cv_review_length, __cv_review_length - 1),
+                        "Use an index within the valid range. Use -1 when you specifically intend to access the final item.",
+                    )
+            if __cv_review_target in __cv_review_dict_keys and isinstance(__cv_review_index, ast.Constant):
+                try:
+                    if __cv_review_index.value not in __cv_review_dict_keys[__cv_review_target]:
+                        __cv_review_add(
+                            "Dictionary key is not present in the known literal",
+                            "warning",
+                            "static",
+                            getattr(__cv_review_node, "lineno", None),
+                            getattr(__cv_review_node, "col_offset", 0) + 1,
+                            "The dictionary {!r} is created with literal keys, and this lookup uses {!r}, which is not among them.".format(__cv_review_target, __cv_review_index.value),
+                            "If no earlier code adds this key, Python raises KeyError when the lookup runs.",
+                            "Check that the key exists, add it when appropriate, or use dict.get() when a missing key is expected.",
+                        )
+                except (TypeError, ValueError):
+                    pass
+
+if not __cv_review_source.strip():
+    __cv_review_add("No code provided", "information", "static", 1, 1, "The active Python file is empty.", "There is no Python source for the parser or static checks to inspect.", "Enter Python code in the Studio editor and run Code Review again.")
+
+__cv_review_notes.append("Static analysis inspects Python syntax and selected AST patterns. It cannot prove that every logical or runtime defect has been found.")
+if not __cv_review_source_syntax_valid:
+    __cv_review_notes.append("Static analysis of the original file stopped at its first parser error. Corrected syntax validation is reported separately.")
+if __cv_review_corrected != __cv_review_source:
+    __cv_review_notes.append("A single conservative automatic correction was applied. Review it before applying it to your project.")
+elif __cv_review_findings:
+    __cv_review_notes.append("No safe automatic rewrite was inferred. The corrected editor preserves the complete original source so you can make or request further changes without losing code.")
+else:
+    __cv_review_notes.append("No significant issues were detected by these checks. Run the program with representative inputs to assess behavior.")
+
+__cv_review_result = {
+    "filename": __cv_review_filename,
+    "sourceSyntaxValid": __cv_review_source_syntax_valid,
+    "correctedSyntaxValid": __cv_review_corrected_syntax_valid,
+    "staticAnalysisCompleted": __cv_review_tree is not None,
+    "findings": __cv_review_findings,
+    "correctedCode": __cv_review_corrected,
+    "autoFixes": __cv_review_autofixes,
+    "notes": __cv_review_notes
+}
+json.dumps(__cv_review_result, ensure_ascii=False)
+`;
+
 self.addEventListener("message", async (event: MessageEvent) => {
   const message = event.data as {
     type: string;
@@ -946,11 +1444,77 @@ self.addEventListener("message", async (event: MessageEvent) => {
     debugBuffer?: SharedArrayBuffer | null;
     breakpoints?: number[];
     pauseOnExceptions?: boolean;
+    requestId?: string;
+    filePath?: string;
   };
+
+  if (message.type === "review") {
+    const requestId = typeof message.requestId === "string" ? message.requestId : "";
+    const source = typeof message.code === "string" ? message.code : "";
+    const filename = typeof message.filePath === "string" && message.filePath.trim()
+      ? message.filePath.slice(0, 240)
+      : "main.py";
+
+    if (!requestId) return;
+    if (executionInProgress || reviewInProgress) {
+      self.postMessage({
+        type: "review-error",
+        requestId,
+        value: "Python is busy with another execution or review. Wait for it to finish and try again."
+      });
+      return;
+    }
+    if (source.length > MAX_CODE_SIZE) {
+      self.postMessage({
+        type: "review-error",
+        requestId,
+        value: "This file exceeds the 500 KB Python review limit. Review a smaller file or split the project into modules."
+      });
+      return;
+    }
+
+    reviewInProgress = true;
+    try {
+      self.postMessage({
+        type: "review-status",
+        requestId,
+        value: "Loading the existing browser Python runtime..."
+      });
+      const pyodide = await getRuntime();
+      self.postMessage({
+        type: "review-status",
+        requestId,
+        value: "Parsing Python syntax and inspecting the abstract syntax tree..."
+      });
+      pyodide.globals.set("__cv_review_source", source);
+      pyodide.globals.set("__cv_review_filename", filename);
+      try {
+        const rawResult = await pyodide.runPythonAsync(PYTHON_REVIEW_SCRIPT);
+        const result = JSON.parse(String(rawResult));
+        self.postMessage({
+          type: "review-result",
+          requestId,
+          value: result
+        });
+      } finally {
+        pyodide.globals.delete("__cv_review_source");
+        pyodide.globals.delete("__cv_review_filename");
+      }
+    } catch (error) {
+      self.postMessage({
+        type: "review-error",
+        requestId,
+        value: error instanceof Error ? error.message : String(error)
+      });
+    } finally {
+      reviewInProgress = false;
+    }
+    return;
+  }
 
   if (message.type !== "run") return;
 
-  if (executionInProgress) {
+  if (executionInProgress || reviewInProgress) {
     self.postMessage({
       type: "error",
       value: "The Python worker is already executing another program."

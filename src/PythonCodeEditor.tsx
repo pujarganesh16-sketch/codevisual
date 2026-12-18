@@ -46,6 +46,8 @@ type PythonCodeEditorProps = {
   breakpoints?: number[];
   onToggleBreakpoint?: (line: number) => void;
   activeLine?: number | null;
+  readOnly?: boolean;
+  focusLine?: number | null;
 };
 
 const editorTheme = EditorView.theme({
@@ -137,6 +139,8 @@ const PythonCodeEditor = memo(function PythonCodeEditor({
   breakpoints = [],
   onToggleBreakpoint,
   activeLine = null,
+  readOnly = false,
+  focusLine = null,
 }: PythonCodeEditorProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
@@ -152,6 +156,7 @@ const PythonCodeEditor = memo(function PythonCodeEditor({
   const [initialConfiguration] = useState(() => ({
     value,
     activeLine,
+    readOnly,
   }));
 
   const [executionCompartment] = useState(
@@ -213,6 +218,8 @@ const PythonCodeEditor = memo(function PythonCodeEditor({
         search(),
         highlightActiveLine(),
         highlightActiveLineGutter(),
+        EditorState.readOnly.of(initialConfiguration.readOnly),
+        EditorView.editable.of(!initialConfiguration.readOnly),
         editorTheme,
 
         keymap.of([
@@ -294,6 +301,18 @@ const PythonCodeEditor = memo(function PythonCodeEditor({
       ),
     });
   }, [activeLine, executionCompartment]);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view || !focusLine || !Number.isInteger(focusLine)) return;
+    if (focusLine < 1 || focusLine > view.state.doc.lines) return;
+
+    const target = view.state.doc.line(focusLine);
+    view.dispatch({
+      selection: { anchor: target.from },
+      effects: EditorView.scrollIntoView(target.from, { y: "center" }),
+    });
+  }, [focusLine]);
 
   useEffect(() => {
     viewRef.current?.dispatch({

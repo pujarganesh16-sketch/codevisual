@@ -2,9 +2,10 @@ import { lazy, Suspense, useEffect, useState } from "react";
 import {
   BookOpen, CheckCircle2, ChevronRight, Code2, GraduationCap,
   Lightbulb, Play, RotateCcw, Trophy, Flame, Clock3, Zap,
-  Terminal, LayoutDashboard, Brain, ListChecks
+  Terminal, LayoutDashboard, Brain, ListChecks, Braces
 } from "lucide-react";
 import { runPythonTask } from "./pythonRuntime";
+import { PYTHON_ACADEMY_PROGRESS_KEYS, readPythonAcademyPracticeSummary, type PythonAcademySection } from "./pythonAcademyNavigation";
 // Keep the lesson dashboard lightweight; load embedded quiz/challenge tools
 // only when the learner opens those tabs.
 const LearningCenter = lazy(() => import("./LearningCenter"));
@@ -177,7 +178,7 @@ const LESSONS: Lesson[] = [
   }
 ];
 
-const STORAGE_KEY = "codevisual-stage78-academy";
+const STORAGE_KEY = PYTHON_ACADEMY_PROGRESS_KEYS.curriculum;
 
 type Progress = {
   completed: string[];
@@ -219,11 +220,24 @@ function loadProgress(): Progress {
   }
 }
 
-type Tab = "dashboard" | "curriculum" | "quiz" | "challenges";
+type Tab = PythonAcademySection;
+type Props = {
+  initialSection?: PythonAcademySection;
+  onSectionChange?: (section: PythonAcademySection) => void;
+};
 
-export default function AdvancedPythonAcademy() {
+const ADVANCED_LESSONS = LESSONS.filter(item => item.level === "Advanced");
+
+export default function AdvancedPythonAcademy({ initialSection = "dashboard", onSectionChange }: Props) {
   const [progress, setProgress] = useState<Progress>(loadProgress);
-  const [tab, setTab] = useState<Tab>("dashboard");
+  const [tab, setTab] = useState<Tab>(initialSection);
+  const [practiceSummary, setPracticeSummary] = useState(() => {
+    try {
+      return readPythonAcademyPracticeSummary(window.localStorage);
+    } catch {
+      return { quizzesCompleted: 0, quizCorrectAnswers: 0, quizXp: 0, challengesSolved: 0, challengeXp: 0 };
+    }
+  });
   const [code, setCode] = useState(LESSONS[0].code);
   const [output, setOutput] = useState("");
   const [running, setRunning] = useState(false);
@@ -231,7 +245,17 @@ export default function AdvancedPythonAcademy() {
   const [hintVisible, setHintVisible] = useState(false);
 
   const lesson = LESSONS.find(item => item.id === progress.current) ?? LESSONS[0];
+  const visibleLessons = tab === "advanced" ? ADVANCED_LESSONS : LESSONS;
   const percent = Math.round(progress.completed.length / LESSONS.length * 100);
+
+  function changeTab(nextTab: Tab) {
+    if (nextTab === "advanced" && lesson.level !== "Advanced") {
+      const firstAdvanced = ADVANCED_LESSONS[0];
+      if (firstAdvanced) setProgress(old => ({ ...old, current: firstAdvanced.id }));
+    }
+    setTab(nextTab);
+    onSectionChange?.(nextTab);
+  }
 
   useEffect(() => {
     try {
@@ -242,15 +266,39 @@ export default function AdvancedPythonAcademy() {
   }, [progress]);
 
   useEffect(() => {
+    if (initialSection === "advanced") {
+      setProgress(old => {
+        const current = LESSONS.find(item => item.id === old.current);
+        return current?.level === "Advanced" || !ADVANCED_LESSONS[0]
+          ? old
+          : { ...old, current: ADVANCED_LESSONS[0].id };
+      });
+    }
+    setTab(initialSection);
+  }, [initialSection]);
+
+  useEffect(() => {
+    if (tab !== "dashboard") return;
+    try {
+      setPracticeSummary(readPythonAcademyPracticeSummary(window.localStorage));
+    } catch {
+      // The original quiz and challenge workspaces remain usable without storage.
+    }
+  }, [tab]);
+
+  useEffect(() => {
     setCode(lesson.code);
     setOutput("");
     setHasRun(false);
     setHintVisible(false);
   }, [lesson.id, lesson.code]);
 
-  function selectLesson(id: string) {
+  function selectLesson(id: string, destination?: "curriculum" | "advanced") {
+    const selectedLesson = LESSONS.find(item => item.id === id);
+    const nextTab = destination ?? (selectedLesson?.level === "Advanced" ? "advanced" : "curriculum");
     setProgress(old => ({ ...old, current: id }));
-    setTab("curriculum");
+    setTab(nextTab);
+    onSectionChange?.(nextTab);
   }
 
   async function runCode() {
@@ -321,10 +369,11 @@ export default function AdvancedPythonAcademy() {
       </header>
 
       <nav className="academy-v2-tabs" aria-label="Python Academy sections">
-        <button className={tab === "dashboard" ? "active" : ""} onClick={() => setTab("dashboard")}><LayoutDashboard size={17} /> Dashboard</button>
-        <button className={tab === "curriculum" ? "active" : ""} onClick={() => setTab("curriculum")}><BookOpen size={17} /> Curriculum</button>
-        <button className={tab === "quiz" ? "active" : ""} onClick={() => setTab("quiz")}><Brain size={17} /> Quizzes</button>
-        <button className={tab === "challenges" ? "active" : ""} onClick={() => setTab("challenges")}><ListChecks size={17} /> Challenges</button>
+        <button className={tab === "dashboard" ? "active" : ""} onClick={() => changeTab("dashboard")}><LayoutDashboard size={17} /> Dashboard</button>
+        <button className={tab === "curriculum" ? "active" : ""} onClick={() => changeTab("curriculum")}><BookOpen size={17} /> Curriculum</button>
+        <button className={tab === "quiz" ? "active" : ""} onClick={() => changeTab("quiz")}><Brain size={17} /> Quizzes</button>
+        <button className={tab === "challenges" ? "active" : ""} onClick={() => changeTab("challenges")}><ListChecks size={17} /> Coding Challenges</button>
+        <button className={tab === "advanced" ? "active" : ""} onClick={() => changeTab("advanced")}><Braces size={17} /> Advanced Python</button>
       </nav>
 
       {tab === "dashboard" && (
@@ -334,6 +383,7 @@ export default function AdvancedPythonAcademy() {
               <span className="academy-v2-eyebrow">YOUR LEARNING JOURNEY</span>
               <h3>Keep building your Python skills.</h3>
               <p>{progress.completed.length} of {LESSONS.length} modules completed</p>
+              <p className="academy-v2-muted">Current module: {lesson.module} · {lesson.level}</p>
             </div>
             <button onClick={continueLearning}>Continue Learning <ChevronRight size={17} /></button>
           </div>
@@ -350,11 +400,18 @@ export default function AdvancedPythonAcademy() {
             <article><Clock3 /><strong>{progress.minutes}</strong><span>Learning minutes</span></article>
           </div>
 
+          <div className="academy-v2-stats" aria-label="Quiz and coding challenge progress">
+            <article><Brain /><strong>{practiceSummary.quizzesCompleted}</strong><span>Quizzes completed</span></article>
+            <article><CheckCircle2 /><strong>{practiceSummary.quizCorrectAnswers}</strong><span>Correct quiz answers</span></article>
+            <article><ListChecks /><strong>{practiceSummary.challengesSolved}</strong><span>Challenges solved</span></article>
+            <article><Trophy /><strong>{practiceSummary.quizXp + practiceSummary.challengeXp}</strong><span>Practice XP</span></article>
+          </div>
+
           <div className="academy-v2-columns">
             <section className="academy-v2-panel">
               <h3><BookOpen size={19} /> Learning modules</h3>
               {LESSONS.map((item, index) => (
-                <button className="academy-v2-module-row" key={item.id} onClick={() => selectLesson(item.id)}>
+                <button className="academy-v2-module-row" key={item.id} onClick={() => selectLesson(item.id, item.level === "Advanced" ? "advanced" : "curriculum")}>
                   <span className="academy-v2-module-number">{progress.completed.includes(item.id) ? <CheckCircle2 size={18} /> : String(index + 1).padStart(2, "0")}</span>
                   <span><strong>{item.module}</strong><small>{item.level} · {item.duration} min</small></span>
                   <ChevronRight size={16} />
@@ -380,12 +437,12 @@ export default function AdvancedPythonAcademy() {
         </div>
       )}
 
-      {tab === "curriculum" && (
+      {(tab === "curriculum" || tab === "advanced") && (
         <div className="academy-v2-learning">
           <aside className="academy-v2-sidebar">
-            <h3>19 Learning Modules</h3>
-            {LESSONS.map((item, index) => (
-              <button key={item.id} className={lesson.id === item.id ? "selected" : ""} onClick={() => selectLesson(item.id)}>
+            <h3>{tab === "advanced" ? `${ADVANCED_LESSONS.length} Advanced Python Topics` : `${LESSONS.length} Learning Modules`}</h3>
+            {visibleLessons.map((item, index) => (
+              <button key={item.id} className={lesson.id === item.id ? "selected" : ""} onClick={() => selectLesson(item.id, tab === "advanced" ? "advanced" : "curriculum")}>
                 <span>{progress.completed.includes(item.id) ? <CheckCircle2 size={17} /> : String(index + 1).padStart(2, "0")}</span>
                 <span><strong>{item.module}</strong><small>{item.level} · {item.duration} min</small></span>
               </button>
@@ -445,13 +502,13 @@ export default function AdvancedPythonAcademy() {
             </div>
             <div className="academy-v2-next">
               <button onClick={() => {
-                const index = LESSONS.findIndex(item => item.id === lesson.id);
-                if (index > 0) selectLesson(LESSONS[index - 1].id);
-              }} disabled={LESSONS[0].id === lesson.id}>Previous Module</button>
+                const index = visibleLessons.findIndex(item => item.id === lesson.id);
+                if (index > 0) selectLesson(visibleLessons[index - 1].id, tab === "advanced" ? "advanced" : "curriculum");
+              }} disabled={visibleLessons.findIndex(item => item.id === lesson.id) <= 0}>Previous Module</button>
               <button onClick={() => {
-                const index = LESSONS.findIndex(item => item.id === lesson.id);
-                if (index < LESSONS.length - 1) selectLesson(LESSONS[index + 1].id);
-              }} disabled={LESSONS[LESSONS.length - 1].id === lesson.id}>Next Module <ChevronRight size={16} /></button>
+                const index = visibleLessons.findIndex(item => item.id === lesson.id);
+                if (index >= 0 && index < visibleLessons.length - 1) selectLesson(visibleLessons[index + 1].id, tab === "advanced" ? "advanced" : "curriculum");
+              }} disabled={visibleLessons.findIndex(item => item.id === lesson.id) < 0 || visibleLessons.findIndex(item => item.id === lesson.id) >= visibleLessons.length - 1}>Next Module <ChevronRight size={16} /></button>
             </div>
           </div>
         </div>
